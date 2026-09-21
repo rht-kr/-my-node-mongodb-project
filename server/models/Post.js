@@ -13,9 +13,54 @@ const postSchema = new mongoose.Schema(
       required: true
     },
 
+    mediaType: {
+      type: String,
+      enum: ["photo", "reel"],
+      default: "photo"
+    },
+
     caption: {
       type: String,
       default: ""
+    },
+
+    hashtags: [{
+      type: String,
+      trim: true,
+      lowercase: true
+    }],
+
+    location: {
+      type: String,
+      trim: true,
+      default: ""
+    },
+
+    locationId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Location",
+      default: null,
+      index: true
+    },
+
+    allowComments: {
+      type: Boolean,
+      default: true
+    },
+
+    hideLikeCount: {
+      type: Boolean,
+      default: false
+    },
+
+    allowSharing: {
+      type: Boolean,
+      default: true
+    },
+
+    allowRemix: {
+      type: Boolean,
+      default: true
     },
 
     likes: [
