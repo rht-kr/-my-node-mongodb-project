@@ -6,7 +6,8 @@ const userSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
-      trim: true
+      trim: true,
+      maxlength: 80
     },
 
     username: {
@@ -16,7 +17,8 @@ const userSchema = new mongoose.Schema(
       unique: true,
       sparse: true,
       minlength: 3,
-      maxlength: 24
+      maxlength: 24,
+      match: /^[a-z0-9_]+$/
     },
 
     email: {
@@ -27,24 +29,85 @@ const userSchema = new mongoose.Schema(
       trim: true
     },
 
+    emailVerified: {
+      type: Boolean,
+      default: true
+    },
+
+    emailVerificationToken: {
+      type: String,
+      default: '',
+      select: false
+    },
+
+    emailVerificationExpires: {
+      type: Date,
+      default: null,
+      select: false
+    },
+
     password: {
       type: String,
-      required: true
+      required: true,
+      minlength: 8,
+      select: false
     },
 
     passwordResetToken: {
       type: String,
-      default: ''
+      default: '',
+      select: false
     },
 
     passwordResetExpires: {
       type: Date,
-      default: null
+      default: null,
+      select: false
+    },
+
+    twoFactorEnabled: {
+      type: Boolean,
+      default: false
+    },
+
+    sessionVersion: {
+      type: Number,
+      default: 0,
+      select: false
+    },
+
+    totpSecret: {
+      type: String,
+      default: '',
+      select: false
+    },
+
+    recoveryCodes: {
+      type: [String],
+      default: [],
+      select: false
     },
 
     profilePicture: {
       type: String,
       default: ''
+    },
+
+    profilePicturePublicId: {
+      type: String,
+      default: '',
+      select: false
+    },
+
+    coverImage: {
+      type: String,
+      default: ''
+    },
+
+    coverImagePublicId: {
+      type: String,
+      default: '',
+      select: false
     },
 
     bio: {
@@ -57,6 +120,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: '',
       maxlength: 200
+    },
+
+    isVerified: {
+      type: Boolean,
+      default: false
     },
 
     profileLocation: {
@@ -102,15 +170,10 @@ const userSchema = new mongoose.Schema(
 );
 
 // Password ko database me save karne se pehle hash karo
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) {
-    return next();
-  }
-
+userSchema.pre('save', async function () {
+  if (!this.isModified('password')) return;
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
-
-  next();
 });
 
 module.exports = mongoose.model('User', userSchema);

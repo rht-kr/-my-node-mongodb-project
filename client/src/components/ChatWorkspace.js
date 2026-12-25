@@ -1,37 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
-
-const demoChats = [
-    { id: "demo-maya", name: "Maya Chen", handle: "mayamakes", avatar: "MC", preview: "That color palette is perfect.", time: "10:42", online: true, unread: 2 },
-    { id: "demo-noah", name: "Noah Williams", handle: "noahoutside", avatar: "NW", preview: "Sent a photo", time: "Yesterday", online: false, unread: 0 }
-];
-
-const demoMessages = {
-    "demo-maya": [
-        { id: "m1", sender: "them", text: "Hey! I saw your new post. The color palette is beautiful.", time: "10:39" },
-        { id: "m2", sender: "me", text: "Thank you, Maya. I have been trying to make things feel a little lighter lately.", time: "10:40", delivered: true, seen: true },
-        { id: "m3", sender: "them", text: "That color palette is perfect.", time: "10:42" }
-    ],
-    "demo-noah": [{ id: "n1", sender: "them", text: "Sent a photo", time: "Yesterday" }]
-};
-
-const API_URL = "http://localhost:4000";
+import API_URL, { apiFetch } from "../api";
 
 const formatTime = (date) => new Date(date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 function mapConversation(conversation, currentUserId) {
     const other = conversation.participants.find((participant) => String(participant._id) !== String(currentUserId)) || conversation.participants[0];
+    const isGroup = conversation.type === "group";
     return {
         id: conversation._id,
         conversationId: conversation._id,
-        name: other?.name || other?.username || "Yuwa member",
+        name: (isGroup && conversation.group?.name) || other?.name || other?.username || "Yuwa member",
         handle: other?.username || "member",
         avatar: (other?.name || other?.username || "YM").slice(0, 2).toUpperCase(),
         preview: conversation.lastMessage?.message || "Start a conversation",
         time: conversation.lastMessage?.createdAt ? formatTime(conversation.lastMessage.createdAt) : "New",
         online: other?.status === "online",
         unread: 0,
-        participantId: other?._id
+        participantId: other?._id,
+        type: conversation.type || "direct"
     };
 }
 
@@ -40,6 +27,8 @@ function mapMessage(message, currentUserId) {
         id: message._id,
         sender: String(message.sender?._id || message.sender) === String(currentUserId) ? "me" : "them",
         text: message.deletedAt ? "Message deleted" : message.message,
+        mediaUrl: message.deletedAt ? "" : message.mediaUrl || "",
+        messageType: message.messageType || "text",
         time: formatTime(message.createdAt),
         delivered: message.delivered,
         seen: message.seen,
@@ -49,21 +38,34 @@ function mapMessage(message, currentUserId) {
 }
 
 function ChatWorkspace({ user }) {
-    const [chats, setChats] = useState(demoChats);
-    const [messages, setMessages] = useState(demoMessages);
-    const [selectedId, setSelectedId] = useState(demoChats[0].id);
+    const [chats, setChats] = useState([]);
+    const [messages, setMessages] = useState({});
+    const [selectedId, setSelectedId] = useState(null);
     const [draft, setDraft] = useState("");
     const [typing, setTyping] = useState(false);
     const [mobileChatOpen, setMobileChatOpen] = useState(false);
     const [notifications, setNotifications] = useState(0);
     const [connectionState, setConnectionState] = useState("connecting");
+    const [chatError, setChatError] = useState("");
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [chatQuery, setChatQuery] = useState("");
+    const [chatFilter, setChatFilter] = useState("all");
+    const [uploading, setUploading] = useState(false);
+    const attachmentRef = useRef(null);
     const socketRef = useRef(null);
     const typingTimerRef = useRef(null);
     const streamRef = useRef(null);
     const chatsRef = useRef(chats);
     const selectedIdRef = useRef(selectedId);
-    const selectedChat = useMemo(() => chats.find((chat) => chat.id === selectedId) || chats[0], [chats, selectedId]);
+    const selectedChat = useMemo(() => chats.find((chat) => chat.id === selectedId) || null, [chats, selectedId]);
     const selectedMessages = messages[selectedId] || [];
+    const visibleChats = chats.filter((chat) => {
+        const matchesQuery = `${chat.name} ${chat.handle} ${chat.preview}`.toLowerCase().includes(chatQuery.trim().toLowerCase());
+        const matchesFilter = chatFilter === "all"
+            || (chatFilter === "unread" && chat.unread > 0)
+            || (chatFilter === "groups" && chat.type === "group");
+        return matchesQuery && matchesFilter;
+    });
 
     useEffect(() => {
         chatsRef.current = chats;
@@ -71,27 +73,29 @@ function ChatWorkspace({ user }) {
     }, [chats, selectedId]);
 
     useEffect(() => {
-        const token = localStorage.getItem("token");
-        if (!token) return undefined;
         let active = true;
 
-        fetch(`${API_URL}/api/messages/conversations`, { headers: { Authorization: `Bearer ${token}` } })
-            .then((response) => (response.ok ? response.json() : []))
+        apiFetch("/api/messages/conversations")
+            .then((response) => {
+                if (!response.ok) throw new Error("Unable to load conversations");
+                return response.json();
+            })
             .then((conversations) => {
-                if (!active || !conversations.length) return;
+                if (!active) return;
                 const mapped = conversations.map((conversation) => mapConversation(conversation, user.id));
                 setChats(mapped);
-                setSelectedId(mapped[0].id);
+                setSelectedId((current) => current && mapped.some((chat) => chat.id === current) ? current : mapped[0]?.id || null);
             })
-            .catch(() => setConnectionState("offline"));
+            .catch(() => {
+                setConnectionState("offline");
+                setChatError("Unable to load conversations. Please try again.");
+            });
 
         return () => { active = false; };
     }, [user.id]);
 
     useEffect(() => {
-        const token = localStorage.getItem("token");
-        if (!token) return undefined;
-        const socket = io(API_URL, { auth: { token }, reconnection: true });
+        const socket = io(API_URL, { withCredentials: true, reconnection: true });
         socketRef.current = socket;
         socket.on("connect", () => setConnectionState("online"));
         socket.on("disconnect", () => setConnectionState("offline"));
@@ -112,7 +116,7 @@ function ChatWorkspace({ user }) {
             const chatId = chatsRef.current.find((chat) => chat.conversationId === conversationId)?.id || conversationId;
             const mapped = mapMessage(message, user.id);
             setMessages((current) => ({ ...current, [chatId]: [...(current[chatId] || []), mapped] }));
-            setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, preview: mapped.text, time: mapped.time, unread: chat.id === selectedId ? 0 : chat.unread + 1 } : chat));
+            setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, preview: mapped.text, time: mapped.time, unread: chat.id === selectedIdRef.current ? 0 : chat.unread + 1 } : chat));
             if (chatId !== selectedIdRef.current && mapped.sender === "them") setNotifications((count) => count + 1);
         });
         socket.on("message:notification", (message) => {
@@ -125,6 +129,20 @@ function ChatWorkspace({ user }) {
         });
         socket.on("message:delivered", ({ messageId }) => updateMessage(messageId, { delivered: true }));
         socket.on("message:seen", ({ messageId }) => updateMessage(messageId, { seen: true, delivered: true }));
+        socket.on("conversation:unavailable", ({ conversationId }) => {
+            const id = String(conversationId);
+            setChats((current) => current.filter((chat) => chat.conversationId !== id));
+            setMessages((current) => {
+                const next = { ...current };
+                delete next[id];
+                return next;
+            });
+            if (selectedIdRef.current === id) {
+                setSelectedId(null);
+                setMobileChatOpen(false);
+            }
+            setChatError("Messaging is unavailable for this conversation.");
+        });
 
         return () => {
             socket.disconnect();
@@ -133,13 +151,15 @@ function ChatWorkspace({ user }) {
     }, [user.id]);
 
     useEffect(() => {
-        const token = localStorage.getItem("token");
-        if (!token || !selectedChat?.conversationId) return undefined;
+        if (!selectedChat?.conversationId) return undefined;
         socketRef.current?.emit("conversation:join", selectedChat.conversationId);
-        fetch(`${API_URL}/api/messages/conversations/${selectedChat.conversationId}/messages`, { headers: { Authorization: `Bearer ${token}` } })
-            .then((response) => (response.ok ? response.json() : []))
+        apiFetch(`/api/messages/conversations/${selectedChat.conversationId}/messages`)
+            .then((response) => {
+                if (!response.ok) throw new Error("Unable to load messages");
+                return response.json();
+            })
             .then((loaded) => setMessages((current) => ({ ...current, [selectedId]: loaded.map((message) => mapMessage(message, user.id)) })))
-            .catch(() => undefined);
+            .catch(() => setChatError("Unable to load messages. Please try again."));
         return () => socketRef.current?.emit("conversation:leave", selectedChat.conversationId);
     }, [selectedChat?.conversationId, selectedId, user.id]);
 
@@ -157,6 +177,37 @@ function ChatWorkspace({ user }) {
         setNotifications(0);
         setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, unread: 0 } : chat));
         setTyping(false);
+        setChatError("");
+    };
+
+    const startNewChat = async () => {
+        const username = window.prompt("Enter the username to message")
+            ?.trim()
+            .replace(/^@/, "");
+        if (!username) return;
+
+        try {
+            const searchResponse = await apiFetch(`/api/users/search?q=${encodeURIComponent(username)}`);
+            const users = await searchResponse.json();
+            if (!searchResponse.ok) throw new Error(users.message || "Unable to search users.");
+
+            const participant = users.find((item) => item.username?.toLowerCase() === username.toLowerCase());
+            if (!participant) throw new Error("No matching user found.");
+
+            const response = await apiFetch("/api/messages/conversations/direct", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ participantId: participant._id })
+            });
+            const conversation = await response.json();
+            if (!response.ok) throw new Error(conversation.message || "Unable to start conversation.");
+
+            const chat = mapConversation(conversation, user.id);
+            setChats((current) => [chat, ...current.filter((item) => item.id !== chat.id)]);
+            selectChat(chat.id);
+        } catch (error) {
+            setChatError(error.message || "Unable to start conversation.");
+        }
     };
 
     const handleDraftChange = (event) => {
@@ -172,16 +223,59 @@ function ChatWorkspace({ user }) {
         event.preventDefault();
         const text = draft.trim();
         if (!text) return;
-        if (!selectedChat?.conversationId) {
-            setMessages((current) => ({ ...current, [selectedId]: [...(current[selectedId] || []), { id: `local-${Date.now()}`, sender: "me", text, time: formatTime(Date.now()), delivered: false, seen: false }] }));
-            setDraft("");
+        if (!selectedChat?.conversationId) return;
+        if (!socketRef.current?.connected) {
+            setChatError("You are offline. Reconnect before sending this message.");
             return;
         }
-        socketRef.current?.emit("message:send", { conversationId: selectedChat.conversationId, message: text, messageType: "text" }, (result) => {
-            if (result?.error) setConnectionState("offline");
+        socketRef.current.timeout(10000).emit("message:send", { conversationId: selectedChat.conversationId, message: text, messageType: "text" }, (timeoutError, result) => {
+            if (timeoutError) setChatError("Message send timed out. Please retry.");
+            else if (result?.error) setChatError(result.error);
+            else setDraft((current) => current === text ? "" : current);
         });
         socketRef.current?.emit("typing:stop", selectedChat.conversationId);
-        setDraft("");
+    };
+
+    const sendAttachment = async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file || !selectedChat?.conversationId) return;
+        if (!socketRef.current?.connected) {
+            setChatError("You are offline. Reconnect before sending an attachment.");
+            return;
+        }
+        const isImage = file.type.startsWith("image/");
+        const isVideo = file.type.startsWith("video/");
+        if (!isImage && !isVideo) {
+            setChatError("Choose an image or video to send.");
+            return;
+        }
+        if (file.size > (isImage ? 10 : 50) * 1024 * 1024) {
+            setChatError(isImage ? "Images must be 10 MB or smaller." : "Videos must be 50 MB or smaller.");
+            return;
+        }
+        setUploading(true);
+        setChatError("");
+        try {
+            const body = new FormData();
+            body.append("media", file);
+            const response = await apiFetch("/api/media", { method: "POST", body });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to upload attachment.");
+            socketRef.current.timeout(10000).emit("message:send", {
+                conversationId: selectedChat.conversationId,
+                message: file.name,
+                mediaUrl: data.url,
+                messageType: isImage ? "image" : "video"
+            }, (timeoutError, result) => {
+                if (timeoutError) setChatError("Attachment send timed out. Please retry.");
+                else if (result?.error) setChatError(result.error);
+            });
+        } catch (error) {
+            setChatError(error.message || "Unable to send attachment.");
+        } finally {
+            setUploading(false);
+        }
     };
 
     const markSeen = (message) => {
@@ -190,27 +284,33 @@ function ChatWorkspace({ user }) {
 
     const deleteMessage = (message) => {
         if (!message.messageId || !window.confirm("Delete this message?")) return;
-        fetch(`${API_URL}/api/messages/messages/${message.messageId}`, {
-            method: "DELETE",
-            headers: { Authorization: `Bearer ${localStorage.getItem("token") || ""}` }
-        }).then((response) => {
-            if (response.ok) updateMessage(message.messageId, { text: "Message deleted", deleted: true });
-        }).catch(() => undefined);
+        apiFetch(`/api/messages/messages/${message.messageId}`, {
+            method: "DELETE"
+        }).then(async (response) => {
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to delete this message.");
+            updateMessage(message.messageId, { text: "Message deleted", mediaUrl: "", deleted: true });
+            if (data.mediaCleanupWarning) setChatError("Message deleted, but its uploaded media could not be removed.");
+        }).catch((error) => setChatError(error.message || "Unable to delete this message."));
     };
 
     return (
         <section className={`chat-workspace ${mobileChatOpen ? "mobile-chat-open" : ""}`}>
             <aside className="chat-list-panel">
-                <div className="chat-list-heading"><div><p className="eyebrow">YOUR INBOX</p><h1>Messages {notifications > 0 && <sup className="notification-badge">{notifications}</sup>}</h1></div><button className="new-chat-button" aria-label="New message">＋</button></div>
-                <label className="chat-search"><span>⌕</span><input placeholder="Search conversations" /></label>
-                <div className="chat-filters"><button className="active">All</button><button>Unread</button><button>Groups</button></div>
-                <div className="chat-list">{chats.map((chat) => <button className={`chat-preview ${selectedId === chat.id ? "active" : ""}`} key={chat.id} onClick={() => selectChat(chat.id)}><span className="avatar">{chat.avatar}{chat.online && <i className="online-dot" />}</span><span className="chat-preview-copy"><strong>{chat.name}</strong><small>{chat.preview}</small></span><span className="chat-preview-meta"><small>{chat.time}</small>{chat.unread > 0 && <b>{chat.unread}</b>}</span></button>)}</div>
+                <div className="chat-list-heading"><div><p className="eyebrow">YOUR INBOX</p><h1>Messages {notifications > 0 && <sup className="notification-badge">{notifications}</sup>}</h1></div><button type="button" className="new-chat-button" aria-label="New message" onClick={startNewChat}>＋</button></div>
+                <label className="chat-search"><span>⌕</span><input value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search conversations" /></label>
+                <div className="chat-filters"><button type="button" className={chatFilter === "all" ? "active" : ""} onClick={() => setChatFilter("all")}>All</button><button type="button" className={chatFilter === "unread" ? "active" : ""} onClick={() => setChatFilter("unread")}>Unread</button><button type="button" className={chatFilter === "groups" ? "active" : ""} onClick={() => setChatFilter("groups")}>Groups</button></div>
+                <div className="chat-list">{visibleChats.length ? visibleChats.map((chat) => <button className={`chat-preview ${selectedId === chat.id ? "active" : ""}`} key={chat.id} onClick={() => selectChat(chat.id)}><span className="avatar">{chat.avatar}{chat.online && <i className="online-dot" />}</span><span className="chat-preview-copy"><strong>{chat.name}</strong><small>{chat.preview}</small></span><span className="chat-preview-meta"><small>{chat.time}</small>{chat.unread > 0 && <b>{chat.unread}</b>}</span></button>) : <p className="empty-state">{chats.length ? "No conversations match this filter." : "No conversations yet."}</p>}</div>
             </aside>
 
             <section className="chat-panel">
-                <header className="chat-header"><button className="chat-back" onClick={() => setMobileChatOpen(false)} aria-label="Back to conversations">‹</button><span className="avatar">{selectedChat.avatar}</span><div><strong>{selectedChat.name}</strong><small>{selectedChat.online ? "Active now" : selectedChat.handle} · {connectionState === "online" ? "connected" : "offline"}</small></div><div className="chat-header-actions"><button aria-label="Start voice call">♧</button><button aria-label="Start video call">◉</button><button aria-label="Conversation details">•••</button></div></header>
-                <div className="message-stream" ref={streamRef}>{selectedMessages.map((message) => <div className={`message-row ${message.sender === "me" ? "mine" : "theirs"}`} key={message.id} onMouseEnter={() => markSeen(message)}><div className="message-bubble">{message.text}{message.edited && <em> edited</em>}<small>{message.time}{message.sender === "me" && <span className="seen-mark"> {message.seen ? "✓✓ read" : message.delivered ? "✓✓ delivered" : "✓ sent"}</span>}</small>{message.sender === "me" && message.messageId && <button className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message">⌫</button>}</div></div>)}{typing && <div className="typing-indicator"><span /><span /><span /> typing</div>}</div>
-                <form className="message-composer" onSubmit={sendMessage}><button type="button" aria-label="Attach media">＋</button><input value={draft} onChange={handleDraftChange} placeholder={`Message ${selectedChat.name.split(" ")[0]}...`} /><button type="button" aria-label="Add emoji" onClick={() => setDraft((value) => `${value} 😊`)}>☺</button><button className="send-button" type="submit" aria-label="Send message">↗</button></form>
+                {chatError && <p className="chat-error" role="alert">{chatError}</p>}
+                {selectedChat ? <>
+                    <header className="chat-header"><button type="button" className="chat-back" onClick={() => setMobileChatOpen(false)} aria-label="Back to conversations">‹</button><span className="avatar">{selectedChat.avatar}</span><div><strong>{selectedChat.name}</strong><small>{selectedChat.online ? "Active now" : selectedChat.handle} · {connectionState === "online" ? "connected" : "offline"}</small></div><div className="chat-header-actions"><button type="button" aria-label="Voice calling unavailable" disabled title="Voice calls are not available yet">♧</button><button type="button" aria-label="Video calling unavailable" disabled title="Video calls are not available yet">◉</button><button type="button" aria-label="Conversation details" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>•••</button></div></header>
+                    {detailsOpen && <section className="conversation-details"><strong>{selectedChat.name}</strong><span>@{selectedChat.handle}</span><small>{selectedChat.type === "group" ? "Group conversation" : "Direct conversation"}</small><small>{selectedChat.online ? "Active now" : "Currently offline"}</small></section>}
+                    <div className="message-stream" ref={streamRef}>{selectedMessages.length ? selectedMessages.map((message) => <div className={`message-row ${message.sender === "me" ? "mine" : "theirs"}`} key={message.id} onMouseEnter={() => markSeen(message)}><div className="message-bubble">{message.mediaUrl && (message.messageType === "image" ? <img className="message-media" src={message.mediaUrl} alt={message.text || "Image attachment"} /> : message.messageType === "video" ? <video className="message-media" src={message.mediaUrl} controls playsInline /> : null)}{message.text && <span>{message.text}</span>}{message.edited && <em> edited</em>}<small>{message.time}{message.sender === "me" && <span className="seen-mark"> {message.seen ? "✓✓ read" : message.delivered ? "✓✓ delivered" : "✓ sent"}</span>}</small>{message.sender === "me" && message.messageId && <button className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message">⌫</button>}</div></div>) : <p className="empty-state">No messages yet. Send the first one.</p>}{typing && <div className="typing-indicator"><span /><span /><span /> typing</div>}</div>
+                    <form className="message-composer" onSubmit={sendMessage}><input ref={attachmentRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" hidden onChange={sendAttachment} /><button type="button" aria-label="Attach image or video" disabled={uploading} onClick={() => attachmentRef.current?.click()}>{uploading ? "…" : "＋"}</button><input value={draft} onChange={handleDraftChange} placeholder={`Message ${selectedChat.name.split(" ")[0]}...`} /><button type="button" aria-label="Add emoji" onClick={() => setDraft((value) => `${value} 😊`)}>☺</button><button className="send-button" type="submit" aria-label="Send message">↗</button></form>
+                </> : <div className="empty-state">Select a conversation to view messages.</div>}
             </section>
         </section>
     );

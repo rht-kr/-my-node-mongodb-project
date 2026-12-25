@@ -8,6 +8,7 @@ const messageSchema = new mongoose.Schema(
         message: { type: String, trim: true, default: '' },
         messageType: { type: String, enum: ['text', 'image', 'video', 'document', 'voice', 'location'], default: 'text' },
         mediaUrl: { type: String, default: '' },
+        mediaPublicId: { type: String, default: '' },
         seen: { type: Boolean, default: false },
         delivered: { type: Boolean, default: false },
         replyTo: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
