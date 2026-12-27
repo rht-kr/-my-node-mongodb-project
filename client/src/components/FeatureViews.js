@@ -507,6 +507,8 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [retryKey, setRetryKey] = useState(0);
+    const [openReelComments, setOpenReelComments] = useState({});
+    const [reelCommentDrafts, setReelCommentDrafts] = useState({});
     const focusedReelRef = useRef("");
 
     useEffect(() => {
@@ -552,6 +554,81 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
         return () => { active = false; };
     }, [focusReelId, reels]);
 
+    const toggleReelLike = async (reel) => {
+        try {
+            const response = await apiFetch(`/api/reels/${reel._id}/like`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update reel like.");
+            setReels((current) => current.map((item) => {
+                if (item._id !== reel._id) return item;
+                const likes = (item.likes || []).filter((id) => String(id) !== String(user?.id));
+                if (data.liked) likes.push(user?.id);
+                return { ...item, likes };
+            }));
+        } catch (likeError) {
+            setError(likeError.message || "Unable to update reel like.");
+        }
+    };
+
+    const toggleReelSave = async (reel) => {
+        try {
+            const response = await apiFetch(`/api/reels/${reel._id}/save`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to save reel.");
+            setReels((current) => current.map((item) => {
+                if (item._id !== reel._id) return item;
+                const savedBy = (item.savedBy || []).filter((id) => String(id) !== String(user?.id));
+                if (data.saved) savedBy.push(user?.id);
+                return { ...item, savedBy };
+            }));
+            setNotice(data.saved ? "Reel saved!" : "Removed from saved reels.");
+        } catch (saveError) {
+            setError(saveError.message || "Unable to save reel.");
+        }
+    };
+
+    const shareReel = async (reel) => {
+        try {
+            await navigator.clipboard.writeText(`${window.location.origin}/?reel=${reel._id}`);
+            setNotice("Reel link copied.");
+        } catch {
+            setNotice("Unable to copy reel link.");
+        }
+    };
+
+    const submitReelComment = async (event, reel) => {
+        event.preventDefault();
+        const text = (reelCommentDrafts[reel._id] || "").trim();
+        if (!text) return;
+        try {
+            const response = await apiFetch(`/api/reels/${reel._id}/comment`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ text })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to post comment.");
+            setReels((current) => current.map((item) => item._id === reel._id
+                ? { ...item, comments: [...(item.comments || []), data.comment] }
+                : item));
+            setReelCommentDrafts((current) => ({ ...current, [reel._id]: "" }));
+        } catch (commentError) {
+            setError(commentError.message || "Unable to post comment.");
+        }
+    };
+
+    const deleteReelComment = async (reel, commentId) => {
+        try {
+            const response = await apiFetch(`/api/reels/${reel._id}/comments/${commentId}`, { method: "DELETE" });
+            if (!response.ok) throw new Error("Unable to delete comment.");
+            setReels((current) => current.map((item) => item._id === reel._id
+                ? { ...item, comments: (item.comments || []).filter((c) => String(c._id) !== String(commentId)) }
+                : item));
+        } catch (deleteError) {
+            setError(deleteError.message || "Unable to delete comment.");
+        }
+    };
+
     const deleteReel = async (reel) => {
         if (String(reel.user?._id || reel.user) !== String(user?.id) || !window.confirm("Delete this reel permanently?")) return;
         try {
@@ -568,12 +645,39 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
     return <PageFrame eyebrow="VIDEO JOURNAL" title="Reels">
         {notice && <p className="notice" role="status">{notice}</p>}
         {error && <div><p className="notice" role="alert">{error}</p><button type="button" className="outline-button" onClick={() => setRetryKey((current) => current + 1)}>Retry</button></div>}
-        {loading ? <p className="empty-state">Loading reels...</p> : <div className="reels-feed">{reels.map((reel) => <TiltCard className="reel-tilt-card" key={reel._id}><article className="reel-card" id={`reel-${reel._id}`}>
-            <video src={reel.video} controls loop muted playsInline onPlay={() => apiFetch(`/api/reels/${reel._id}/view`, { method: "POST" }).catch(() => setError("Unable to record reel view."))} />
-            <div className="reel-overlay"><button type="button" className="reel-author-link" onClick={() => onOpenProfile?.(reel.user?.username)}>{reel.user?.name || reel.user?.username}</button><p><RichText text={reel.caption} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p><small>{reel.views} views · {reel.likes?.length || 0} likes</small>
-                {String(reel.user?._id || reel.user) === String(user?.id) && <button type="button" className="more-button" aria-label="Delete reel" onClick={() => deleteReel(reel)}>⌫</button>}
-            </div>
-        </article></TiltCard>)}</div>}
+        {loading ? <p className="empty-state">Loading reels...</p> : <div className="reels-feed">{reels.map((reel) => {
+            const isLiked = (reel.likes || []).some((id) => String(id) === String(user?.id));
+            const isSaved = (reel.savedBy || []).some((id) => String(id) === String(user?.id));
+            const comments = reel.comments || [];
+            return <TiltCard className="reel-tilt-card" key={reel._id}><article className="reel-card" id={`reel-${reel._id}`}>
+                <video src={reel.video} controls loop muted playsInline onPlay={() => apiFetch(`/api/reels/${reel._id}/view`, { method: "POST" }).catch(() => setError("Unable to record reel view."))} />
+                <div className="reel-overlay">
+                    <button type="button" className="reel-author-link" onClick={() => onOpenProfile?.(reel.user?.username)}>{reel.user?.name || reel.user?.username}</button>
+                    <p><RichText text={reel.caption} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p>
+                    <small className="reel-audio-tag">♪ {reel.audioTitle || "Original Audio"}{reel.audioArtist ? ` · ${reel.audioArtist}` : ""}</small>
+                    <small>{reel.views} views · {reel.likes?.length || 0} likes · {comments.length} comments</small>
+                    <div className="reel-action-bar">
+                        <button type="button" className={isLiked ? "reel-btn active" : "reel-btn"} onClick={() => toggleReelLike(reel)}>♥ {reel.likes?.length || 0}</button>
+                        <button type="button" className="reel-btn" onClick={() => setOpenReelComments((current) => ({ ...current, [reel._id]: !current[reel._id] }))}>◌ {comments.length}</button>
+                        <button type="button" className={isSaved ? "reel-btn active" : "reel-btn"} onClick={() => toggleReelSave(reel)}>{isSaved ? "Saved" : "Save"}</button>
+                        <button type="button" className="reel-btn" onClick={() => shareReel(reel)}>↗ Share</button>
+                        {String(reel.user?._id || reel.user) === String(user?.id) && <button type="button" className="more-button" aria-label="Delete reel" onClick={() => deleteReel(reel)}>⌫</button>}
+                    </div>
+                    {openReelComments[reel._id] && <div className="reel-comments-box">
+                        {comments.map((comment) => <div className="reel-comment-row" key={comment._id}>
+                            <span><strong>@{comment.user?.username || "member"}</strong> {comment.text}</span>
+                            {(String(comment.user?._id || comment.user) === String(user?.id) || String(reel.user?._id || reel.user) === String(user?.id)) && (
+                                <button type="button" className="reel-comment-del" onClick={() => deleteReelComment(reel, comment._id)} aria-label="Delete comment">×</button>
+                            )}
+                        </div>)}
+                        <form className="comment-form" onSubmit={(event) => submitReelComment(event, reel)}>
+                            <input value={reelCommentDrafts[reel._id] || ""} onChange={(event) => setReelCommentDrafts((current) => ({ ...current, [reel._id]: event.target.value }))} placeholder="Comment on this reel..." maxLength={500} />
+                            <button type="submit" aria-label="Send comment">↗</button>
+                        </form>
+                    </div>}
+                </div>
+            </article></TiltCard>;
+        })}</div>}
         {!loading && !error && !reels.length && <p className="empty-state">Reels from your community will appear here.</p>}
     </PageFrame>;
 }

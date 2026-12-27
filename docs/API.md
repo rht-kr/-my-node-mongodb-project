@@ -84,6 +84,8 @@ stricter per-action limits.
 | `GET` | `/api/stories` | Protected | List visible, unexpired stories |
 | `POST` | `/api/stories` | Protected | Create a 24-hour story; optional `closeFriends: true` limits its audience |
 | `POST` | `/api/stories/:id/view` | Protected | Record a story view |
+| `POST` | `/api/stories/:id/react` | Protected | Toggle an emoji reaction on a visible story |
+| `POST` | `/api/stories/:id/reply` | Protected | Reply to a visible story (also delivers a DM message) |
 | `DELETE` | `/api/stories/:id` | Protected | Delete an owned story |
 | `GET` | `/api/stories/highlights` | Protected | List the current user's story highlights |
 | `GET` | `/api/stories/highlights/archive` | Protected | List active and archived stories available for highlights |
@@ -92,8 +94,12 @@ stricter per-action limits.
 | `DELETE` | `/api/stories/highlights/:id` | Protected | Delete an owned highlight |
 | `DELETE` | `/api/stories/highlights/:id/stories/:storyId` | Protected | Remove a story from an owned highlight |
 | `GET` | `/api/reels?page=1&limit=10` | Protected | List visible reels with page-based pagination |
-| `POST` | `/api/reels` | Protected | Create a reel from an uploaded video URL |
+| `GET` | `/api/reels/saved` | Protected | List the current user's saved reels |
+| `POST` | `/api/reels` | Protected | Create a reel from an uploaded video URL (`audioTitle`/`audioArtist` optional) |
 | `POST` | `/api/reels/:id/like` | Protected | Toggle a reel like |
+| `POST` | `/api/reels/:id/save` | Protected | Toggle saving a reel |
+| `POST` | `/api/reels/:id/comment` | Protected | Add a comment to a reel |
+| `DELETE` | `/api/reels/:id/comments/:commentId` | Protected | Delete an owned reel comment or a comment on an owned reel |
 | `POST` | `/api/reels/:id/view` | Protected | Record a reel view |
 | `DELETE` | `/api/reels/:id` | Protected | Delete an owned reel |
 

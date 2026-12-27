@@ -5,12 +5,17 @@ const StoryArchive = require('../models/StoryArchive');
 const StoryHighlight = require('../models/StoryHighlight');
 const CloseFriend = require('../models/CloseFriend');
 const User = require('../models/User');
+const Conversation = require('../models/Conversation');
+const Message = require('../models/Message');
 const authMiddleware = require('../middleware/authMiddleware');
 const { canViewUserContent, visibleUserIds } = require('../utils/profileAccess');
 const { deleteMedia, getOwnedMediaAsset, isSafeMediaUrl } = require('../utils/mediaStorage');
+const { getBlockedUserIds } = require('../utils/conversationAccess');
 const archiveStory = require('../services/archiveStory');
-const { findMentionedUsers, notifyMentions } = require('../utils/notifications');
+const { createNotification, findMentionedUsers, notifyMentions } = require('../utils/notifications');
 const resolveLocationId = require('../utils/resolveLocation');
+
+const ALLOWED_STORY_EMOJIS = ['❤️', '🔥', '👏', '😂', '😮', '😢', '🎉'];
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -231,6 +236,113 @@ router.post('/:id/view', async (req, res) => {
         await story.save();
         res.json({ viewers: story.viewers.length });
     } catch (error) { res.status(500).json({ message: 'Failed to record story view' }); }
+});
+
+router.post('/:id/react', async (req, res) => {
+    try {
+        const emoji = String(req.body?.emoji || '').trim();
+        if (!ALLOWED_STORY_EMOJIS.includes(emoji)) {
+            return res.status(400).json({ message: 'Unsupported story reaction emoji' });
+        }
+        const story = await Story.findOne({ _id: req.params.id, expiresAt: { $gt: new Date() } });
+        if (!story || !(await canViewUserContent(story.user, req.user.userId))) {
+            return res.status(404).json({ message: 'Story not found or expired' });
+        }
+        if (story.closeFriends && String(story.user) !== String(req.user.userId)
+            && !(await CloseFriend.exists({ user: story.user, friend: req.user.userId }))) {
+            return res.status(404).json({ message: 'Story not found or expired' });
+        }
+        const existingIndex = story.reactions.findIndex((r) => String(r.user) === String(req.user.userId));
+        let activeEmoji = emoji;
+        if (existingIndex >= 0 && story.reactions[existingIndex].emoji === emoji) {
+            story.reactions.splice(existingIndex, 1);
+            activeEmoji = '';
+        } else if (existingIndex >= 0) {
+            story.reactions[existingIndex].emoji = emoji;
+            story.reactions[existingIndex].createdAt = new Date();
+        } else {
+            story.reactions.push({ user: req.user.userId, emoji });
+        }
+        await story.save();
+
+        if (activeEmoji && String(story.user) !== String(req.user.userId)) {
+            try {
+                await createNotification(req.app.get('io'), {
+                    recipient: story.user,
+                    actor: req.user.userId,
+                    type: 'story',
+                    text: `reacted ${activeEmoji} to your story`
+                });
+            } catch (notificationError) {
+                console.error('❌ Story reaction notification failed:', notificationError.message);
+            }
+        }
+        return res.json({ emoji: activeEmoji, reactionsCount: story.reactions.length, reactions: story.reactions });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to react to story' });
+    }
+});
+
+router.post('/:id/reply', async (req, res) => {
+    try {
+        const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+        if (!text || text.length > 300) {
+            return res.status(400).json({ message: 'Reply text is required (1–300 characters)' });
+        }
+        const story = await Story.findOne({ _id: req.params.id, expiresAt: { $gt: new Date() } });
+        if (!story || !(await canViewUserContent(story.user, req.user.userId))) {
+            return res.status(404).json({ message: 'Story not found or expired' });
+        }
+        if (story.closeFriends && String(story.user) !== String(req.user.userId)
+            && !(await CloseFriend.exists({ user: story.user, friend: req.user.userId }))) {
+            return res.status(404).json({ message: 'Story not found or expired' });
+        }
+
+        story.replies.push({ user: req.user.userId, text });
+        await story.save();
+
+        const isSelf = String(story.user) === String(req.user.userId);
+        if (!isSelf) {
+            const blockedUserIds = await getBlockedUserIds(req.user.userId);
+            if (!blockedUserIds.has(String(story.user))) {
+                let conversation = await Conversation.findOne({
+                    type: 'direct',
+                    participants: { $all: [req.user.userId, story.user], $size: 2 }
+                });
+                if (!conversation) {
+                    conversation = await Conversation.create({ type: 'direct', participants: [req.user.userId, story.user] });
+                }
+                const dm = await Message.create({
+                    conversation: conversation._id,
+                    sender: req.user.userId,
+                    message: `Replied to your story: ${text}`,
+                    messageType: 'text',
+                    delivered: true
+                });
+                conversation.lastMessage = dm._id;
+                await conversation.save();
+                await dm.populate('sender', 'name username profilePicture');
+                const io = req.app.get('io');
+                if (io) {
+                    io.to(`conversation:${conversation._id}`).emit('message:new', dm);
+                    io.to(`user:${story.user}`).emit('message:notification', dm);
+                }
+            }
+            try {
+                await createNotification(req.app.get('io'), {
+                    recipient: story.user,
+                    actor: req.user.userId,
+                    type: 'story',
+                    text: `replied to your story: "${text.slice(0, 120)}"`
+                });
+            } catch (notificationError) {
+                console.error('❌ Story reply notification failed:', notificationError.message);
+            }
+        }
+        return res.status(201).json({ reply: story.replies[story.replies.length - 1], repliesCount: story.replies.length });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to reply to story' });
+    }
 });
 
 router.delete('/:id', async (req, res) => {

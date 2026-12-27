@@ -186,6 +186,8 @@ function App() {
   const postsLoadingRef = useRef(false);
   const postRequestVersionRef = useRef(0);
   const [storyViewer, setStoryViewer] = useState(null);
+  const [storyReplyText, setStoryReplyText] = useState("");
+  const [storyReplyBusy, setStoryReplyBusy] = useState(false);
   const [storyDirection, setStoryDirection] = useState(1);
   const [heartBurst, setHeartBurst] = useState({ postId: "", trigger: 0 });
   const storySwipeStartX = useRef(null);
@@ -743,6 +745,43 @@ function App() {
     if (Math.abs(swipeDistance) >= 55) navigateStory(swipeDistance < 0 ? 1 : -1);
   };
 
+  const reactToStory = async (story, emoji) => {
+    try {
+      const response = await apiFetch(`/api/stories/${encodeURIComponent(story.id)}/react`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to react to story.");
+      setNotice(data.emoji ? `Reacted ${data.emoji} to ${story.name}'s story.` : "Reaction removed.");
+    } catch (error) {
+      setNotice(error.message || "Unable to react to story.");
+    }
+  };
+
+  const replyToStory = async (event, story) => {
+    event.preventDefault();
+    const text = storyReplyText.trim();
+    if (!text || storyReplyBusy) return;
+    setStoryReplyBusy(true);
+    try {
+      const response = await apiFetch(`/api/stories/${encodeURIComponent(story.id)}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to send story reply.");
+      setStoryReplyText("");
+      setNotice(`Replied to ${story.name}'s story.`);
+    } catch (error) {
+      setNotice(error.message || "Unable to send story reply.");
+    } finally {
+      setStoryReplyBusy(false);
+    }
+  };
+
   const deleteStory = async (story) => {
     if (story.ownerId !== String(user.id) || !window.confirm("Delete this story?")) return;
     try {
@@ -1160,7 +1199,7 @@ function App() {
           <button className="primary-button" type="submit" disabled={uploadingMedia}>{uploadingMedia ? "Uploading..." : newPost.mode === "story" ? "Share story" : "Publish post"} <span>↗</span></button>
         </form>
       </div>}
-      {storyViewer && <div className="story-viewer" onClick={() => setStoryViewer(null)}><div className="story-viewer-card" onClick={(event) => event.stopPropagation()}><div className="story-viewer-top"><div><strong>{storyViewer.name}'s story</strong><small>{storyViewer.time}</small></div><div><button onClick={() => setStoryViewer(null)} aria-label="Close story">×</button>{storyViewer.ownerId === String(user.id) && <button onClick={() => deleteStory(storyViewer)} aria-label="Delete story">⌫</button>}</div></div><div className="story-viewer-media" onPointerDown={handleStoryPointerDown} onPointerUp={handleStoryPointerUp} onPointerCancel={() => { storySwipeStartX.current = null; }}><StoryCubeTransition storyKey={storyViewer.id} direction={storyDirection}>{storyViewer.mediaType === "video" ? <video src={storyViewer.image} controls autoPlay muted playsInline /> : storyViewer.mediaType === "text" ? <p>{storyViewer.text}</p> : <img src={storyViewer.image} alt={`${storyViewer.name}'s story`} />}</StoryCubeTransition><button className="story-nav story-nav-prev" onClick={() => navigateStory(-1)} aria-label="Previous story">‹</button><button className="story-nav story-nav-next" onClick={() => navigateStory(1)} aria-label="Next story">›</button></div>{storyViewer.text && storyViewer.mediaType !== "text" && <p>{storyViewer.text}</p>}<div className="story-progress"><span /></div></div></div>}
+      {storyViewer && <div className="story-viewer" onClick={() => setStoryViewer(null)}><div className="story-viewer-card" onClick={(event) => event.stopPropagation()}><div className="story-viewer-top"><div><strong>{storyViewer.name}'s story</strong><small>{storyViewer.time}</small></div><div><button onClick={() => setStoryViewer(null)} aria-label="Close story">×</button>{storyViewer.ownerId === String(user.id) && <button onClick={() => deleteStory(storyViewer)} aria-label="Delete story">⌫</button>}</div></div><div className="story-viewer-media" onPointerDown={handleStoryPointerDown} onPointerUp={handleStoryPointerUp} onPointerCancel={() => { storySwipeStartX.current = null; }}><StoryCubeTransition storyKey={storyViewer.id} direction={storyDirection}>{storyViewer.mediaType === "video" ? <video src={storyViewer.image} controls autoPlay muted playsInline /> : storyViewer.mediaType === "text" ? <p>{storyViewer.text}</p> : <img src={storyViewer.image} alt={`${storyViewer.name}'s story`} />}</StoryCubeTransition><button className="story-nav story-nav-prev" onClick={() => navigateStory(-1)} aria-label="Previous story">‹</button><button className="story-nav story-nav-next" onClick={() => navigateStory(1)} aria-label="Next story">›</button></div>{storyViewer.text && storyViewer.mediaType !== "text" && <p>{storyViewer.text}</p>}<div className="story-reactions-row" role="group" aria-label="React to story">{["❤️", "🔥", "👏", "😂", "😮", "🎉"].map((emoji) => <button key={emoji} type="button" className="story-react-btn" onClick={() => reactToStory(storyViewer, emoji)} aria-label={`React with ${emoji}`}>{emoji}</button>)}</div><form className="story-reply-form" onSubmit={(event) => replyToStory(event, storyViewer)}><input value={storyReplyText} onChange={(event) => setStoryReplyText(event.target.value)} placeholder={`Reply to ${storyViewer.name}'s story...`} maxLength={300} aria-label="Reply to story" /><button type="submit" disabled={storyReplyBusy || !storyReplyText.trim()}>Send</button></form><div className="story-progress"><span /></div></div></div>}
     </div>
   );
 }
