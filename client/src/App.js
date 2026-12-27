@@ -90,7 +90,13 @@ function emptyPostDraft() {
     fileName: "",
     aspectRatio: "4:5",
     filter: "Normal",
-    closeFriends: false
+    closeFriends: false,
+    allowComments: true,
+    hideLikeCount: false,
+    allowSharing: true,
+    allowRemix: true,
+    audioTitle: "",
+    audioArtist: ""
   };
 }
 
@@ -197,6 +203,8 @@ function App() {
   const [profileUsername, setProfileUsername] = useState("");
   const [selectedReelId, setSelectedReelId] = useState("");
   const [savedPosts, setSavedPosts] = useState([]);
+  const [savedCollectionFilter, setSavedCollectionFilter] = useState("All");
+  const [seenStoryIds, setSeenStoryIds] = useState(() => new Set());
   const [suggestions, setSuggestions] = useState([]);
   const [locationId, setLocationId] = useState(null);
   const [profileEditorOpen, setProfileEditorOpen] = useState(false);
@@ -339,7 +347,7 @@ function App() {
         if (!response.ok) throw new Error("Unable to load saved posts.");
         return response.json();
       })
-      .then((saved) => setSavedPosts(saved.map((item) => mapPost(item.post, user.id))))
+      .then((saved) => setSavedPosts(saved.map((item) => ({ ...mapPost(item.post, user.id), savedCollection: item.collection || "All posts" }))))
       .catch((error) => setNotice(error.message));
 
     apiFetch("/api/users/suggestions")
@@ -570,7 +578,9 @@ function App() {
             hashtags: newPost.hashtags.split(/[\s,]+/).filter(Boolean),
             location: newPost.location,
             locationId: newPost.locationId || null,
-            allowRemix: true
+            allowRemix: newPost.allowRemix,
+            audioTitle: newPost.audioTitle || "Original Audio",
+            audioArtist: newPost.audioArtist || ""
           })
         });
         const data = await response.json();
@@ -603,7 +613,11 @@ function App() {
           mediaType: "photo",
           hashtags: newPost.hashtags.split(/[\s,]+/).filter(Boolean),
           location: newPost.location,
-          locationId: newPost.locationId || null
+          locationId: newPost.locationId || null,
+          allowComments: newPost.allowComments,
+          hideLikeCount: newPost.hideLikeCount,
+          allowSharing: newPost.allowSharing,
+          allowRemix: newPost.allowRemix
         })
       });
       const data = await response.json();
@@ -802,15 +816,51 @@ function App() {
     if (!query) return true;
     return `${post.author} ${post.handle} ${post.caption}`.toLowerCase().includes(query);
   });
-  const visiblePosts = activeTab === "saved" ? savedPosts : filteredPosts;
+  const savedCollectionNames = ["All", ...new Set(savedPosts.map((item) => item.savedCollection || "All posts"))];
+  const visiblePosts = activeTab === "saved"
+    ? savedPosts.filter((item) => savedCollectionFilter === "All" || (item.savedCollection || "All posts") === savedCollectionFilter)
+    : filteredPosts;
+
+  const moveSavedToCollection = (post) => {
+    const nextCollection = window.prompt("Move saved post to collection:", post.savedCollection || "Favorites")?.trim();
+    if (!nextCollection) return;
+    apiFetch(`/api/saved/${post.id}/collection`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ collection: nextCollection })
+    }).then(async (response) => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to move saved post.");
+      setSavedPosts((current) => current.map((item) => item.id === post.id ? { ...item, savedCollection: data.collection } : item));
+      setNotice(`Saved to "${data.collection}".`);
+    }).catch((error) => setNotice(error.message || "Unable to move saved post."));
+  };
+
+  const reportPost = (post) => {
+    const reason = window.prompt(`Report @${post.handle}'s post — enter reason:`)?.trim();
+    if (!reason) return;
+    apiFetch("/api/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ post: post.id, reason })
+    }).then(async (response) => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to submit report.");
+      setNotice("Report submitted. Our moderators will review it.");
+    }).catch((error) => setNotice(error.message || "Unable to submit report."));
+  };
 
   const toggleSaved = (post) => {
-    apiFetch(`/api/saved/${post.id}`, { method: "POST" })
+    apiFetch(`/api/saved/${post.id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ collection: savedCollectionFilter !== "All" ? savedCollectionFilter : "All posts" })
+    })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || "Unable to update saved posts.");
         setSavedPosts((current) => data.saved
-          ? current.some((saved) => saved.id === post.id) ? current : [...current, post]
+          ? current.some((saved) => saved.id === post.id) ? current : [...current, { ...post, savedCollection: data.collection || "All posts" }]
           : current.filter((saved) => saved.id !== post.id));
       })
       .catch((error) => setNotice(error.message || "Unable to update saved posts."));
@@ -1131,13 +1181,22 @@ function App() {
               ))}
             </div>
           )}
-          <div className="story-row"><button className={`story add-story ${ownStory ? "has-story" : ""}`} onClick={() => ownStory ? viewStory(ownStory) : setComposerOpen(true)}>{ownStory ? <span className={`story-ring ${ownStory.closeFriends ? "close-friends" : ""}`}>{ownStory.mediaType === "text" ? <span className="avatar">{ownStory.avatar}</span> : <img src={ownStory.image} alt="Your story" />}</span> : <span>＋</span>}<small>Your story</small></button>{stories.filter((story) => story.ownerId !== String(user.id)).map((story) => <button className="story story-with-image" key={story.id} onClick={() => viewStory(story)}><span className={`story-ring ${story.closeFriends ? "close-friends" : ""}`}>{story.mediaType === "text" ? <span className="avatar">{story.avatar}</span> : <img src={story.image} alt="" />}</span><small>{story.handle}</small></button>)}</div>
+          <div className="story-row"><button className={`story add-story ${ownStory ? "has-story" : ""}`} onClick={() => ownStory ? viewStory(ownStory) : setComposerOpen(true)}>{ownStory ? <span className={`story-ring ${ownStory.closeFriends ? "close-friends" : ""} ${seenStoryIds.has(ownStory.id) ? "seen" : ""}`}>{ownStory.mediaType === "text" ? <span className="avatar">{ownStory.avatar}</span> : <img src={ownStory.image} alt="Your story" />}</span> : <span>＋</span>}<small>Your story</small></button>{stories.filter((story) => story.ownerId !== String(user.id)).map((story) => <button className="story story-with-image" key={story.id} onClick={() => { setSeenStoryIds((prev) => new Set([...prev, story.id])); viewStory(story); }}><span className={`story-ring ${story.closeFriends ? "close-friends" : ""} ${seenStoryIds.has(story.id) ? "seen" : ""}`}>{story.mediaType === "text" ? <span className="avatar">{story.avatar}</span> : <img src={story.image} alt="" />}</span><small>{story.handle}</small></button>)}</div>
+          {activeTab === "saved" && (
+            <div className="feed-mode-tabs saved-collections-bar" role="tablist" aria-label="Saved collections">
+              {savedCollectionNames.map((name) => (
+                <button type="button" key={name} className={savedCollectionFilter === name ? "feed-mode-tab active" : "feed-mode-tab"} onClick={() => setSavedCollectionFilter(name)}>
+                  {name}
+                </button>
+              ))}
+            </div>
+          )}
           {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")}>×</button></div>}
           <div className="post-list">{visiblePosts.map((post) => <TiltCard className="post-tilt-card" key={post.id}>
             <article className="post-card" id={`post-${post.id}`}>
-            <div className="post-header"><span className="avatar">{post.avatar}</span><div><strong><button type="button" className="post-author-link" onClick={() => openProfileByUsername(post.handle)}>{post.author}</button></strong><span>@{post.handle} · {post.time}</span></div>{post.userId === String(user.id) && <button className="more-button" aria-label="Delete post" onClick={() => deletePost(post)}>⌫</button>}</div>
+            <div className="post-header"><span className="avatar">{post.avatar}</span><div><strong><button type="button" className="post-author-link" onClick={() => openProfileByUsername(post.handle)}>{post.author}</button></strong><span>@{post.handle} · {post.time}</span></div>{post.userId === String(user.id) ? <button className="more-button" aria-label="Delete post" onClick={() => deletePost(post)}>⌫</button> : <button className="more-button" aria-label="Report post" title="Report post" onClick={() => reportPost(post)}>⚑</button>}</div>
             <p className="post-caption"><RichText text={post.caption} onHashtag={openHashtagFeed} onMention={openProfileByUsername} /></p><div className="post-media"><MediaCarousel mediaItems={post.media} image={post.image} mediaType={post.mediaType} caption={post.caption} onDoubleClick={(event) => { event.preventDefault(); handleDoubleTapLike(post); }} /><Heart3D trigger={heartBurst.postId === post.id ? heartBurst.trigger : 0} /></div>
-            <div className="post-actions"><button className={post.liked ? "liked" : ""} onClick={() => toggleLike(post)}>♡ {!post.hideLikeCount && <span>{post.likes}</span>}</button><button onClick={() => { setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] })); if (!openComments[post.id]) trackPostView(post.id); }}>◌ <span>{post.comments}</span></button><button onClick={() => sharePost(post)}>↗ <span>{post.shares > 0 ? post.shares : "Share"}</span></button><span className="post-views-pill" title="Post views">👁 {post.views || 0}</span><button className={savedPosts.some((saved) => saved.id === post.id) ? "saved" : ""} onClick={() => toggleSaved(post)} aria-label="Save post">▱</button></div>
+            <div className="post-actions"><button className={post.liked ? "liked" : ""} onClick={() => toggleLike(post)}>♡ {!post.hideLikeCount && <span>{post.likes}</span>}</button><button onClick={() => { setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] })); if (!openComments[post.id]) trackPostView(post.id); }}>◌ <span>{post.comments}</span></button><button onClick={() => sharePost(post)}>↗ <span>{post.shares > 0 ? post.shares : "Share"}</span></button><span className="post-views-pill" title="Post views">👁 {post.views || 0}</span>{activeTab === "saved" && <button type="button" className="collection-move-btn" onClick={() => moveSavedToCollection(post)} title="Move to collection">📁 {post.savedCollection || "All posts"}</button>}<button className={savedPosts.some((saved) => saved.id === post.id) ? "saved" : ""} onClick={() => toggleSaved(post)} aria-label="Save post">▱</button></div>
             {openComments[post.id] && <section className="comments-section">
               <CommentThread
                 comments={commentsByPost[post.id] || []}
@@ -1198,7 +1257,16 @@ function App() {
             : newPost.image && <div className="media-preview">{newPost.mediaType === "reel" ? <video src={newPost.image} controls muted playsInline /> : <img src={newPost.image} alt="Preview" />}</div>}
           <label>Location<input value={newPost.location} onChange={(event) => setNewPost((current) => ({ ...current, location: event.target.value, locationId: "" }))} placeholder="Add a city, area, or landmark" /></label><button type="button" className="location-permission" onClick={useCurrentArea}>⌖ Use current area</button>
           <label>Caption<textarea value={newPost.caption} onChange={(event) => setNewPost({ ...newPost, caption: event.target.value })} placeholder={newPost.mode === "story" ? "Add optional story text..." : "What is on your mind? #hashtag @mention"} rows="3" /></label>
-          <div className="advanced-options"><label><input type="checkbox" defaultChecked /> Allow comments</label><label><input type="checkbox" /> Hide like count</label><label><input type="checkbox" defaultChecked /> Allow sharing</label><label><input type="checkbox" defaultChecked /> Allow remix</label></div>
+          {newPost.mediaType === "reel" && <div className="media-edit-options">
+            <label>Audio title<input value={newPost.audioTitle} onChange={(event) => setNewPost((current) => ({ ...current, audioTitle: event.target.value }))} placeholder="Original Audio" maxLength={80} /></label>
+            <label>Audio artist<input value={newPost.audioArtist} onChange={(event) => setNewPost((current) => ({ ...current, audioArtist: event.target.value }))} placeholder="Artist or creator" maxLength={80} /></label>
+          </div>}
+          <div className="advanced-options">
+            <label><input type="checkbox" checked={newPost.allowComments} onChange={(event) => setNewPost((current) => ({ ...current, allowComments: event.target.checked }))} /> Allow comments</label>
+            <label><input type="checkbox" checked={newPost.hideLikeCount} onChange={(event) => setNewPost((current) => ({ ...current, hideLikeCount: event.target.checked }))} /> Hide like count</label>
+            <label><input type="checkbox" checked={newPost.allowSharing} onChange={(event) => setNewPost((current) => ({ ...current, allowSharing: event.target.checked }))} /> Allow sharing</label>
+            <label><input type="checkbox" checked={newPost.allowRemix} onChange={(event) => setNewPost((current) => ({ ...current, allowRemix: event.target.checked }))} /> Allow remix</label>
+          </div>
           <button className="primary-button" type="submit" disabled={uploadingMedia}>{uploadingMedia ? "Uploading..." : newPost.mode === "story" ? "Share story" : "Publish post"} <span>↗</span></button>
         </form>
       </div>}

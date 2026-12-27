@@ -271,6 +271,23 @@ router.post('/messages', async (req, res) => {
     }
 });
 
+router.patch('/conversations/:conversationId/mute', async (req, res) => {
+    try {
+        const userId = String(currentUserId(req));
+        const conversation = await findAccessibleConversation(req.params.conversationId, userId);
+        if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
+        const doc = await Conversation.findById(conversation._id).select('mutedBy');
+        if (!doc) return res.status(404).json({ message: 'Conversation not found' });
+        const alreadyMuted = (doc.mutedBy || []).some((id) => String(id) === userId);
+        if (alreadyMuted) doc.mutedBy.pull(userId);
+        else doc.mutedBy.addToSet(userId);
+        await doc.save();
+        return res.json({ muted: !alreadyMuted, conversationId: String(doc._id) });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to update mute setting' });
+    }
+});
+
 router.patch('/messages/:messageId', async (req, res) => {
     try {
         const existing = await Message.findOne({
@@ -281,12 +298,23 @@ router.patch('/messages/:messageId', async (req, res) => {
         if (!existing) return res.status(404).json({ message: 'Message not found' });
         const conversation = await findAccessibleConversation(existing.conversation, currentUserId(req));
         if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
+        const nextText = String(req.body.message || '').trim();
+        if (!nextText) return res.status(400).json({ message: 'Message text cannot be empty' });
         const message = await Message.findOneAndUpdate(
             { _id: req.params.messageId, sender: currentUserId(req), deletedAt: null },
-            { message: String(req.body.message || '').trim(), editedAt: new Date() },
+            { message: nextText, editedAt: new Date() },
             { new: true }
         );
         if (!message) return res.status(404).json({ message: 'Message not found' });
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`conversation:${conversation._id}`).emit('message:edited', {
+                messageId: message._id,
+                conversationId: conversation._id,
+                message: message.message,
+                editedAt: message.editedAt
+            });
+        }
         res.json(message);
     } catch (error) {
         res.status(500).json({ message: 'Failed to edit message' });

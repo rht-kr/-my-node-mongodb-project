@@ -32,6 +32,8 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
     const [privacySaving, setPrivacySaving] = useState(false);
     const [restrictedUsers, setRestrictedUsers] = useState([]);
     const [restrictedBusy, setRestrictedBusy] = useState("");
+    const [blockedUsers, setBlockedUsers] = useState([]);
+    const [blockedBusy, setBlockedBusy] = useState("");
     useEffect(() => {
         apiFetch("/api/users/follow-requests")
             .then(async (response) => {
@@ -47,6 +49,12 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
             .then(async (response) => {
                 const data = await response.json();
                 if (response.ok && active) setRestrictedUsers(data.users || []);
+            })
+            .catch(() => undefined);
+        apiFetch("/api/users/blocked")
+            .then(async (response) => {
+                const data = await response.json();
+                if (response.ok && active) setBlockedUsers(data.users || []);
             })
             .catch(() => undefined);
         return () => { active = false; };
@@ -128,7 +136,22 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
             setRestrictedBusy("");
         }
     };
-    const groups = { Account: ["Profile details", "Account center"], "Your YUWA activity": ["Saved posts", "Saved places", "Your activity", "Notifications"], Privacy: ["Account privacy", "Close Friends", "Restricted accounts", "Follow requests"] };
+    const unblockUser = async (targetUser) => {
+        setBlockedBusy(String(targetUser._id));
+        try {
+            const response = await apiFetch(`/api/users/${targetUser._id}/block`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to unblock account.");
+            if (!data.blocked) {
+                setBlockedUsers((current) => current.filter((item) => String(item._id) !== String(targetUser._id)));
+            }
+        } catch (error) {
+            setPrivacyMessage(error.message || "Unable to unblock account.");
+        } finally {
+            setBlockedBusy("");
+        }
+    };
+    const groups = { Account: ["Profile details", "Account center"], "Your YUWA activity": ["Saved posts", "Saved places", "Your activity", "Notifications"], Privacy: ["Account privacy", "Close Friends", "Restricted accounts", "Blocked accounts", "Follow requests"] };
     const openSetting = (item) => {
         if (item === "Account center") return onAccountCenter?.();
         if (item === "Profile details") return onEditProfile?.();
@@ -136,7 +159,7 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
         if (item === "Saved places") return onNavigate?.("saved-places");
         if (item === "Your activity") return onNavigate?.("dashboard");
         if (item === "Notifications") return onOpenNotifications?.();
-        const targets = { "Account privacy": "settings-privacy", "Close Friends": "settings-close-friends", "Restricted accounts": "settings-restricted", "Follow requests": "settings-follow-requests" };
+        const targets = { "Account privacy": "settings-privacy", "Close Friends": "settings-close-friends", "Restricted accounts": "settings-restricted", "Blocked accounts": "settings-blocked", "Follow requests": "settings-follow-requests" };
         document.getElementById(targets[item])?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
     return <PageFrame eyebrow="SETTINGS & ACTIVITY" title="Make Yuwa yours">
@@ -168,6 +191,17 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
                     <button type="button" className="outline-button" disabled={restrictedBusy === String(person._id)} onClick={() => unrestrictUser(person)}>{restrictedBusy === String(person._id) ? "Updating..." : "Unrestrict"}</button>
                 </div>)}</div>
                 : <p className="empty-state">No restricted accounts yet.</p>}
+        </section>
+        <section className="close-friends-manager" id="settings-blocked">
+            <div className="section-title"><div><p className="eyebrow">PRIVACY</p><h2>Blocked accounts</h2></div><span>{blockedUsers.length}</span></div>
+            <p className="settings-description">Blocked accounts cannot follow, message, or view your profile.</p>
+            {blockedUsers.length
+                ? <div className="close-friend-list">{blockedUsers.map((person) => <div className="close-friend-row" key={person._id}>
+                    {person.profilePicture ? <img className="avatar" src={person.profilePicture} alt="" /> : <span className="avatar">{(person.name || person.username || "YU").slice(0, 2).toUpperCase()}</span>}
+                    <div><strong>{person.name || person.username}</strong><small>@{person.username}</small></div>
+                    <button type="button" className="outline-button" disabled={blockedBusy === String(person._id)} onClick={() => unblockUser(person)}>{blockedBusy === String(person._id) ? "Updating..." : "Unblock"}</button>
+                </div>)}</div>
+                : <p className="empty-state">No blocked accounts yet.</p>}
         </section>
         <section className="follow-requests" id="settings-follow-requests"><div className="section-title"><h2>Follow requests</h2><span>{followRequests.length}</span></div>{followRequests.length ? followRequests.map((request) => <div className="follow-request" key={request._id}><div><strong>{request.follower?.name || request.follower?.username}</strong><small>@{request.follower?.username}</small></div><button className="outline-button" onClick={() => respondToFollowRequest(request, "decline")}>Decline</button><button className="primary-button" onClick={() => respondToFollowRequest(request, "accept")}>Accept</button></div>) : <p className="empty-state">No pending follow requests.</p>}</section>
     </PageFrame>;
@@ -315,6 +349,7 @@ export function ExploreView({ onOpenLocation, onFollow, onOpenProfile, onOpenHas
     const [discoveryError, setDiscoveryError] = useState("");
     const [recentSearches, setRecentSearches] = useState([]);
     const [trendingTags, setTrendingTags] = useState([]);
+    const [exploreCategory, setExploreCategory] = useState("all");
     const discoverySentinelRef = useRef(null);
     const discoveryPageRef = useRef(0);
     const discoveryHasMoreRef = useRef(true);
@@ -485,19 +520,30 @@ export function ExploreView({ onOpenLocation, onFollow, onOpenProfile, onOpenHas
                             : <p className="empty-state">No new suggestions right now.</p>}
                     </section>
                     <section><div className="section-title"><h2>Trending posts and reels</h2></div>
-                        <div className="explore-grid">
-                            {discovery.items.map(({ type, item }) => <article className="explore-tile" key={`${type}-${item._id}`}>
-                                <button type="button" className="explore-tile-author" onClick={() => onOpenProfile?.(item.user?.username)}>@{item.user?.username || "member"}</button>
-                                <MediaCarousel
-                                    mediaItems={item.media}
-                                    image={item.image || item.video}
-                                    mediaType={type === "reel" ? "reel" : item.mediaType}
-                                    caption={item.caption}
-                                />
-                                <p><RichText text={item.caption || ""} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p>
-                            </article>)}
-                            {discoveryLoading && Array.from({ length: discovery.items.length ? 3 : 6 }, (_, index) => <SkeletonCard variant="tile" key={`explore-skeleton-${index}`} />)}
+                        <div className="feed-mode-tabs" role="tablist" aria-label="Explore categories">
+                            {[["all", "All"], ["post", "Photos"], ["reel", "Reels"], ["creators", "Creators"]].map(([id, label]) => (
+                                <button type="button" key={id} className={exploreCategory === id ? "feed-mode-tab active" : "feed-mode-tab"} onClick={() => setExploreCategory(id)}>{label}</button>
+                            ))}
                         </div>
+                        {exploreCategory === "creators"
+                            ? <div className="suggested-users">
+                                {discovery.suggestions.length
+                                    ? discovery.suggestions.map((item) => <div className="result-person" key={item._id}><button type="button" className="result-person-profile" onClick={() => onOpenProfile?.(item.username)}><span className="avatar">{(item.name || "YU").slice(0, 2).toUpperCase()}</span><span><strong>{item.name}</strong><small>@{item.username || "member"}</small></span></button><button type="button" onClick={() => onFollow?.(item)}>Follow</button></div>)
+                                    : <p className="empty-state">No creators to show right now.</p>}
+                            </div>
+                            : <div className="explore-grid">
+                                {discovery.items.filter(({ type }) => exploreCategory === "all" || type === exploreCategory).map(({ type, item }) => <article className="explore-tile" key={`${type}-${item._id}`}>
+                                    <button type="button" className="explore-tile-author" onClick={() => onOpenProfile?.(item.user?.username)}>@{item.user?.username || "member"}</button>
+                                    <MediaCarousel
+                                        mediaItems={item.media}
+                                        image={item.image || item.video}
+                                        mediaType={type === "reel" ? "reel" : item.mediaType}
+                                        caption={item.caption}
+                                    />
+                                    <p><RichText text={item.caption || ""} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p>
+                                </article>)}
+                                {discoveryLoading && Array.from({ length: discovery.items.length ? 3 : 6 }, (_, index) => <SkeletonCard variant="tile" key={`explore-skeleton-${index}`} />)}
+                            </div>}
                         {!discovery.items.length && !discoveryLoading && !discoveryError && <p className="explore-intro">Posts and reels from new public accounts will appear here.</p>}
                         <div className="infinite-scroll-sentinel" ref={discoverySentinelRef} aria-hidden="true" />
                     </section>
@@ -583,6 +629,36 @@ export function PublicProfileView({ username, onOpenProfile, onOpenHashtag, onOp
             setError(restrictError.message || "Unable to update restrict status.");
         }
     };
+    const toggleBlock = async () => {
+        if (!profile?.user) return;
+        if (!profile.isBlocked && !window.confirm(`Block @${profile.user.username}?`)) return;
+        try {
+            const response = await apiFetch(`/api/users/${profile.user.id}/block`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update block status.");
+            setProfile((current) => ({ ...current, isBlocked: Boolean(data.blocked), isFollowing: data.blocked ? false : current.isFollowing }));
+        } catch (blockError) {
+            setError(blockError.message || "Unable to update block status.");
+        }
+    };
+    const reportProfile = async () => {
+        if (!profile?.user) return;
+        const reason = window.prompt(`Why are you reporting @${profile.user.username}?`)?.trim();
+        if (!reason) return;
+        try {
+            const response = await apiFetch("/api/reports", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ reportedUser: profile.user.id, reason })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to submit report.");
+            setError("");
+            window.alert("Report submitted. Thank you for helping keep Yuwa safe.");
+        } catch (reportError) {
+            setError(reportError.message || "Unable to submit report.");
+        }
+    };
     const target = profile?.user;
     const posts = profile?.posts || [];
     const reels = profile?.reels || [];
@@ -604,6 +680,8 @@ export function PublicProfileView({ username, onOpenProfile, onOpenHashtag, onOp
                 <div className="profile-header-actions">
                     <button type="button" className="outline-button" onClick={toggleFollow}>{profile.isFollowing ? "Following" : profile.followPending ? "Requested" : "Follow"}</button>
                     <button type="button" className="outline-button" onClick={toggleRestrict}>{profile.isRestricted ? "Restricted" : "Restrict"}</button>
+                    <button type="button" className="outline-button" onClick={toggleBlock}>{profile.isBlocked ? "Unblock" : "Block"}</button>
+                    <button type="button" className="outline-button" onClick={reportProfile}>⚑ Report</button>
                 </div>
             </div>
             {profile.canView
@@ -632,13 +710,17 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
     const [retryKey, setRetryKey] = useState(0);
     const [openReelComments, setOpenReelComments] = useState({});
     const [reelCommentDrafts, setReelCommentDrafts] = useState({});
+    const [reelTab, setReelTab] = useState("all");
+    const [verticalMode, setVerticalMode] = useState(true);
+    const [followedCreators, setFollowedCreators] = useState({});
     const focusedReelRef = useRef("");
 
     useEffect(() => {
         let active = true;
         setLoading(true);
         setError("");
-        apiFetch("/api/reels")
+        const endpoint = reelTab === "saved" ? "/api/reels/saved" : "/api/reels";
+        apiFetch(endpoint)
             .then(async (response) => {
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.message || "Unable to load reels.");
@@ -651,7 +733,7 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
                 if (active) setLoading(false);
             });
         return () => { active = false; };
-    }, [refreshKey, retryKey]);
+    }, [refreshKey, retryKey, reelTab]);
 
     useEffect(() => {
         if (!focusReelId || focusedReelRef.current === focusReelId) return undefined;
@@ -765,17 +847,41 @@ export function ReelsView({ user, refreshKey, focusReelId, onOpenProfile, onOpen
         }
     };
 
-    return <PageFrame eyebrow="VIDEO JOURNAL" title="Reels">
+    const followReelCreator = async (reel) => {
+        const creatorId = reel.user?._id || reel.user;
+        if (!creatorId || String(creatorId) === String(user?.id)) return;
+        try {
+            const response = await apiFetch(`/api/users/${creatorId}/follow`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to follow creator.");
+            setFollowedCreators((current) => ({ ...current, [String(creatorId)]: data.following ? "Following" : data.pending ? "Requested" : "Follow" }));
+        } catch (followError) {
+            setError(followError.message || "Unable to follow creator.");
+        }
+    };
+
+    return <PageFrame eyebrow="VIDEO JOURNAL" title="Reels" action={
+        <div className="reel-top-controls">
+            <button type="button" className={reelTab === "all" ? "feed-mode-tab active" : "feed-mode-tab"} onClick={() => setReelTab("all")}>All Reels</button>
+            <button type="button" className={reelTab === "saved" ? "feed-mode-tab active" : "feed-mode-tab"} onClick={() => setReelTab("saved")}>Saved</button>
+            <button type="button" className="outline-button reel-layout-btn" onClick={() => setVerticalMode((v) => !v)}>{verticalMode ? "Grid View" : "Vertical Player"}</button>
+        </div>
+    }>
         {notice && <p className="notice" role="status">{notice}</p>}
         {error && <div><p className="notice" role="alert">{error}</p><button type="button" className="outline-button" onClick={() => setRetryKey((current) => current + 1)}>Retry</button></div>}
-        {loading ? <p className="empty-state">Loading reels...</p> : <div className="reels-feed">{reels.map((reel) => {
+        {loading ? <p className="empty-state">Loading reels...</p> : <div className={verticalMode ? "reels-feed reels-vertical" : "reels-feed"}>{reels.map((reel) => {
             const isLiked = (reel.likes || []).some((id) => String(id) === String(user?.id));
             const isSaved = (reel.savedBy || []).some((id) => String(id) === String(user?.id));
             const comments = reel.comments || [];
+            const creatorId = String(reel.user?._id || reel.user || "");
+            const isOwnReel = creatorId === String(user?.id);
             return <TiltCard className="reel-tilt-card" key={reel._id}><article className="reel-card" id={`reel-${reel._id}`}>
                 <video src={reel.video} controls loop muted playsInline onPlay={() => apiFetch(`/api/reels/${reel._id}/view`, { method: "POST" }).catch(() => setError("Unable to record reel view."))} />
                 <div className="reel-overlay">
-                    <button type="button" className="reel-author-link" onClick={() => onOpenProfile?.(reel.user?.username)}>{reel.user?.name || reel.user?.username}</button>
+                    <div className="reel-author-row">
+                        <button type="button" className="reel-author-link" onClick={() => onOpenProfile?.(reel.user?.username)}>{reel.user?.name || reel.user?.username}</button>
+                        {!isOwnReel && <button type="button" className="reel-follow-btn" onClick={() => followReelCreator(reel)}>{followedCreators[creatorId] || "Follow"}</button>}
+                    </div>
                     <p><RichText text={reel.caption} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p>
                     <small className="reel-audio-tag">♪ {reel.audioTitle || "Original Audio"}{reel.audioArtist ? ` · ${reel.audioArtist}` : ""}</small>
                     <small>{reel.views} views · {reel.likes?.length || 0} likes · {comments.length} comments</small>

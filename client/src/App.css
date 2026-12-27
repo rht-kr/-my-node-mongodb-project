@@ -4779,3 +4779,104 @@ textarea:focus-visible {
     gap: 8px;
     margin-top: 8px;
 }
+
+/* Additional Instagram Tools */
+.story-ring.seen {
+    opacity: 0.55;
+    filter: grayscale(0.45);
+}
+
+.collection-move-btn {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: rgba(124, 58, 237, 0.08);
+    color: inherit;
+    cursor: pointer;
+    margin-right: 6px;
+}
+
+.saved-collections-bar {
+    margin-top: 10px;
+}
+
+.reel-top-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.reel-layout-btn {
+    min-height: 34px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+}
+
+.reels-feed.reels-vertical {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
+    scroll-snap-type: y mandatory;
+}
+
+.reels-feed.reels-vertical .reel-tilt-card {
+    width: min(100%, 420px);
+    scroll-snap-align: center;
+}
+
+.reels-feed.reels-vertical .reel-card {
+    aspect-ratio: 9 / 16;
+    max-height: 78vh;
+}
+
+.reel-author-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.reel-follow-btn {
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 999px;
+    background: rgba(124, 58, 237, 0.45);
+    color: #fff;
+    padding: 3px 10px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.message-reply-quote {
+    font-size: 0.76rem;
+    opacity: 0.85;
+    padding: 4px 8px;
+    margin-bottom: 5px;
+    border-left: 3px solid #ec4899;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.composer-context-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--line);
+    border-left: 3px solid #7c3aed;
+    background: rgba(124, 58, 237, 0.08);
+    font-size: 0.8rem;
+}
+
+.composer-context-bar button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 1.1rem;
+    cursor: pointer;
+}

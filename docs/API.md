@@ -57,6 +57,7 @@ stricter per-action limits.
 | `DELETE` | `/api/posts/:postId/comments/:commentId` | Protected | Delete an owned comment or a comment on an owned post |
 | `GET` | `/api/saved` | Protected | List saved posts |
 | `POST` | `/api/saved/:postId` | Protected | Toggle a saved post; optional `collection` in the JSON body |
+| `PATCH` | `/api/saved/:postId/collection` | Protected | Move a saved post into a named collection |
 
 ## Users and social graph
 
@@ -73,6 +74,7 @@ stricter per-action limits.
 | `POST` | `/api/users/:userId/follow` | Protected | Follow or request to follow a user |
 | `POST` | `/api/users/:userId/follow/accept` | Protected | Accept a follow request |
 | `POST` | `/api/users/:userId/follow/decline` | Protected | Decline a follow request |
+| `GET` | `/api/users/blocked` | Protected | List blocked accounts |
 | `POST` | `/api/users/:userId/block` | Protected | Toggle blocking a user |
 | `GET` | `/api/users/restricted` | Protected | List restricted accounts |
 | `POST` | `/api/users/:userId/restrict` | Protected | Toggle restricting a user |
@@ -117,6 +119,7 @@ stricter per-action limits.
 | `GET` | `/api/messages/conversations/:conversationId/messages` | Protected | List conversation messages |
 | `POST` | `/api/messages/messages` | Protected | Send a message (`text`, `image`, `video`, `voice`, `document`, `location`) |
 | `POST` | `/api/messages/messages/:messageId/react` | Protected | Toggle an emoji reaction on an accessible message |
+| `PATCH` | `/api/messages/conversations/:conversationId/mute` | Protected | Toggle mute notifications for a conversation |
 | `PATCH` | `/api/messages/messages/:messageId` | Protected | Edit an owned message |
 | `DELETE` | `/api/messages/messages/:messageId` | Protected | Delete an owned message |
 

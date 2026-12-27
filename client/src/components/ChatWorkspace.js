@@ -26,7 +26,8 @@ function mapConversation(conversation, currentUserId) {
         participants,
         type: conversation.type || "direct",
         description: conversation.group?.description || "",
-        groupAdmins: (conversation.group?.admins || []).map(String)
+        groupAdmins: (conversation.group?.admins || []).map(String),
+        muted: (conversation.mutedBy || []).some((id) => String(id) === String(currentUserId))
     };
 }
 
@@ -43,6 +44,9 @@ function mapMessage(message, currentUserId) {
         seen: message.seen,
         edited: Boolean(message.editedAt),
         deleted: Boolean(message.deletedAt),
+        replyTo: message.replyTo && typeof message.replyTo === "object"
+            ? { id: String(message.replyTo._id || ""), text: message.replyTo.deletedAt ? "Message deleted" : (message.replyTo.message || "Attachment") }
+            : null,
         reactions: Array.isArray(message.reactions) ? message.reactions : [],
         messageId: message._id
     };
@@ -77,6 +81,8 @@ function ChatWorkspace({ user }) {
     const [uploading, setUploading] = useState(false);
     const [recording, setRecording] = useState(false);
     const [reactionPickerId, setReactionPickerId] = useState(null);
+    const [replyToMessage, setReplyToMessage] = useState(null);
+    const [editingMessage, setEditingMessage] = useState(null);
     const [groupModalOpen, setGroupModalOpen] = useState(false);
     const [groupName, setGroupName] = useState("");
     const [groupDesc, setGroupDesc] = useState("");
@@ -163,6 +169,9 @@ function ChatWorkspace({ user }) {
         socket.on("message:reaction", ({ messageId, reactions }) => {
             updateMessage(messageId, { reactions: Array.isArray(reactions) ? reactions : [] });
         });
+        socket.on("message:edited", ({ messageId, message: nextText }) => {
+            updateMessage(messageId, { text: nextText, edited: true });
+        });
         socket.on("message:notification", (message) => {
             const conversationId = String(message.conversation);
             const chatId = chatsRef.current.find((chat) => chat.conversationId === conversationId)?.id;
@@ -233,6 +242,8 @@ function ChatWorkspace({ user }) {
         setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, unread: 0 } : chat));
         setTyping(false);
         setReactionPickerId(null);
+        setReplyToMessage(null);
+        setEditingMessage(null);
         setDetailsOpen(false);
         setChatError("");
     };
@@ -379,19 +390,53 @@ function ChatWorkspace({ user }) {
         typingTimerRef.current = setTimeout(() => socketRef.current?.emit("typing:stop", selectedChat.conversationId), 900);
     };
 
+    const toggleMuteConversation = async () => {
+        if (!selectedChat?.conversationId) return;
+        try {
+            const response = await apiFetch(`/api/messages/conversations/${selectedChat.conversationId}/mute`, { method: "PATCH" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update mute setting.");
+            setChats((current) => current.map((item) => item.id === selectedChat.id ? { ...item, muted: Boolean(data.muted) } : item));
+        } catch (error) {
+            setChatError(error.message || "Unable to update mute setting.");
+        }
+    };
+
     const sendMessage = (event) => {
         event.preventDefault();
         const text = draft.trim();
         if (!text) return;
         if (!selectedChat?.conversationId) return;
+        if (editingMessage) {
+            apiFetch(`/api/messages/messages/${editingMessage.messageId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ message: text })
+            }).then(async (response) => {
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || "Unable to edit message.");
+                updateMessage(editingMessage.messageId, { text: data.message, edited: true });
+                setEditingMessage(null);
+                setDraft("");
+            }).catch((error) => setChatError(error.message || "Unable to edit message."));
+            return;
+        }
         if (!socketRef.current?.connected) {
             setChatError("You are offline. Reconnect before sending this message.");
             return;
         }
-        socketRef.current.timeout(10000).emit("message:send", { conversationId: selectedChat.conversationId, message: text, messageType: "text" }, (timeoutError, result) => {
+        socketRef.current.timeout(10000).emit("message:send", {
+            conversationId: selectedChat.conversationId,
+            message: text,
+            messageType: "text",
+            replyTo: replyToMessage?.messageId || null
+        }, (timeoutError, result) => {
             if (timeoutError) setChatError("Message send timed out. Please retry.");
             else if (result?.error) setChatError(result.error);
-            else setDraft((current) => current === text ? "" : current);
+            else {
+                setDraft((current) => current === text ? "" : current);
+                setReplyToMessage(null);
+            }
         });
         socketRef.current?.emit("typing:stop", selectedChat.conversationId);
     };
@@ -540,7 +585,7 @@ function ChatWorkspace({ user }) {
             <section className="chat-panel">
                 {chatError && <p className="chat-error" role="alert">{chatError}</p>}
                 {selectedChat ? <>
-                    <header className="chat-header"><button type="button" className="chat-back" onClick={() => setMobileChatOpen(false)} aria-label="Back to conversations">‹</button><span className="avatar">{selectedChat.avatar}</span><div><strong>{selectedChat.name}</strong><small>{selectedChat.online ? "Active now" : selectedChat.handle} · {connectionState === "online" ? "connected" : "offline"}</small></div><div className="chat-header-actions"><button type="button" aria-label="Voice calling unavailable" disabled title="Voice calls are not available yet">♧</button><button type="button" aria-label="Video calling unavailable" disabled title="Video calls are not available yet">◉</button><button type="button" aria-label="Conversation details" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>•••</button></div></header>
+                    <header className="chat-header"><button type="button" className="chat-back" onClick={() => setMobileChatOpen(false)} aria-label="Back to conversations">‹</button><span className="avatar">{selectedChat.avatar}</span><div><strong>{selectedChat.name}</strong><small>{selectedChat.online ? "Active now" : selectedChat.handle} · {connectionState === "online" ? "connected" : "offline"}</small></div><div className="chat-header-actions"><button type="button" aria-label={selectedChat.muted ? "Unmute conversation" : "Mute conversation"} title={selectedChat.muted ? "Unmute notifications" : "Mute notifications"} onClick={toggleMuteConversation}>{selectedChat.muted ? "🔕" : "🔔"}</button><button type="button" aria-label="Voice calling unavailable" disabled title="Voice calls are not available yet">♧</button><button type="button" aria-label="Video calling unavailable" disabled title="Video calls are not available yet">◉</button><button type="button" aria-label="Conversation details" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>•••</button></div></header>
                     {detailsOpen && <section className="conversation-details">
                         <strong>{selectedChat.name}</strong>
                         <span>{selectedChat.type === "group" ? selectedChat.handle : `@${selectedChat.handle}`}</span>
@@ -570,6 +615,7 @@ function ChatWorkspace({ user }) {
                         return <div className={`message-row ${message.sender === "me" ? "mine" : "theirs"}`} key={message.id} onMouseEnter={() => markSeen(message)}>
                             <div className="message-bubble">
                                 {selectedChat.type === "group" && message.sender === "them" && message.senderName && <small className="message-sender-label">{message.senderName}</small>}
+                                {message.replyTo && <div className="message-reply-quote">↩ {message.replyTo.text}</div>}
                                 {message.mediaUrl && (
                                     message.messageType === "image"
                                         ? <img className="message-media" src={message.mediaUrl} alt={message.text || "Image attachment"} />
@@ -584,8 +630,10 @@ function ChatWorkspace({ user }) {
                                 <small>{message.time}{message.sender === "me" && <span className="seen-mark"> {message.seen ? "✓✓ read" : message.delivered ? "✓✓ delivered" : "✓ sent"}</span>}</small>
                                 {!message.deleted && message.messageId && (
                                     <div className="message-hover-actions">
-                                        <button type="button" className="message-react-toggle" onClick={() => setReactionPickerId((current) => current === message.messageId ? null : message.messageId)} aria-label="React to message">☺</button>
-                                        {message.sender === "me" && <button type="button" className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message">⌫</button>}
+                                        <button type="button" className="message-react-toggle" onClick={() => { setEditingMessage(null); setReplyToMessage(message); }} aria-label="Reply to message" title="Reply">↩</button>
+                                        <button type="button" className="message-react-toggle" onClick={() => setReactionPickerId((current) => current === message.messageId ? null : message.messageId)} aria-label="React to message" title="React">☺</button>
+                                        {message.sender === "me" && message.messageType === "text" && <button type="button" className="message-react-toggle" onClick={() => { setReplyToMessage(null); setEditingMessage(message); setDraft(message.text || ""); }} aria-label="Edit message" title="Edit">✎</button>}
+                                        {message.sender === "me" && <button type="button" className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message" title="Delete">⌫</button>}
                                     </div>
                                 )}
                                 {reactionPickerId === message.messageId && (
@@ -607,6 +655,12 @@ function ChatWorkspace({ user }) {
                             </div>
                         </div>;
                     }) : <p className="empty-state">No messages yet. Send the first one.</p>}{typing && <div className="typing-indicator"><span /><span /><span /> typing</div>}</div>
+                    {(replyToMessage || editingMessage) && (
+                        <div className="composer-context-bar">
+                            <span>{editingMessage ? `Editing: ${editingMessage.text}` : `Replying to: ${replyToMessage.text || "Attachment"}`}</span>
+                            <button type="button" onClick={() => { setReplyToMessage(null); setEditingMessage(null); if (editingMessage) setDraft(""); }} aria-label="Cancel">×</button>
+                        </div>
+                    )}
                     <form className="message-composer" onSubmit={sendMessage}>
                         <input ref={attachmentRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/webm,audio/ogg,audio/mpeg,audio/mp4,audio/wav" hidden onChange={sendAttachment} />
                         <button type="button" aria-label="Attach image, video, or audio" disabled={uploading} onClick={() => attachmentRef.current?.click()}>{uploading ? "…" : "＋"}</button>

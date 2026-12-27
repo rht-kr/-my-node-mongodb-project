@@ -146,6 +146,7 @@ router.get('/username/:username', async (req, res) => {
             canView,
             isFollowing: current.following.some((id) => String(id) === String(target._id)),
             isRestricted: (current.restrictedUsers || []).some((id) => String(id) === String(target._id)),
+            isBlocked: (current.blockedUsers || []).some((id) => String(id) === String(target._id)),
             followPending: follow?.status === 'pending',
             posts,
             reels,
@@ -460,6 +461,18 @@ router.post('/:userId/follow', async (req, res) => {
         return res.json({ following: true, pending: false, followers: target.followers.length });
     } catch (error) {
         res.status(500).json({ message: 'Failed to update follow status' });
+    }
+});
+
+router.get('/blocked', async (req, res) => {
+    try {
+        const current = await User.findById(req.user.userId)
+            .select('blockedUsers')
+            .populate('blockedUsers', 'name username profilePicture');
+        if (!current) return res.status(404).json({ message: 'User not found' });
+        return res.json({ users: current.blockedUsers || [] });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to load blocked accounts' });
     }
 });
 
