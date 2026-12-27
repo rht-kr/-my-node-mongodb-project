@@ -40,6 +40,10 @@ function mapPost(post, currentUserId) {
     caption: post.caption || "",
     hashtags: post.hashtags || [],
     taggedUsers: (post.taggedUsers || []).map((taggedUser) => String(taggedUser._id || taggedUser)),
+    views: post.views || 0,
+    shares: post.shares || 0,
+    allowSharing: post.allowSharing !== false,
+    hideLikeCount: Boolean(post.hideLikeCount),
     likes: post.likes?.length || 0,
     liked: post.likes?.some((like) => String(like._id || like) === String(currentUserId)) || false,
     comments: post.comments?.length || 0
@@ -158,6 +162,7 @@ function App() {
   const [postsLoading, setPostsLoading] = useState(true);
   const [hasMorePosts, setHasMorePosts] = useState(true);
   const [postsError, setPostsError] = useState("");
+  const [feedMode, setFeedMode] = useState("forYou");
   const [reels, setReels] = useState([]);
   const [reelRefresh, setReelRefresh] = useState(0);
   const [commentsByPost, setCommentsByPost] = useState({});
@@ -252,7 +257,7 @@ function App() {
     setPostsLoading(true);
     setPostsError("");
     try {
-      const response = await apiFetch(`/api/posts?page=${pageNumber}&limit=10`);
+      const response = await apiFetch(`/api/posts?feed=${encodeURIComponent(feedMode)}&page=${pageNumber}&limit=10`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Unable to load posts.");
       if (requestVersion !== postRequestVersionRef.current) return;
@@ -283,7 +288,7 @@ function App() {
         setPostsLoading(false);
       }
     }
-  }, [currentUserId]);
+  }, [currentUserId, feedMode]);
 
   useEffect(() => {
     postRequestVersionRef.current += 1;
@@ -904,10 +909,31 @@ function App() {
   const sharePost = async (post) => {
     try {
       await navigator.clipboard.writeText(`${window.location.origin}/?post=${post.id}`);
+      if (post.allowSharing !== false) {
+        apiFetch(`/api/posts/${encodeURIComponent(post.id)}/share`, { method: "POST" })
+          .then((res) => res.ok ? res.json() : null)
+          .then((data) => {
+            if (data && typeof data.shares === "number") {
+              setPosts((current) => current.map((item) => item.id === post.id ? { ...item, shares: data.shares } : item));
+            }
+          })
+          .catch(() => {});
+      }
       setNotice("Post link copied.");
     } catch (error) {
       setNotice("Unable to copy the post link.");
     }
+  };
+
+  const trackPostView = (postId) => {
+    apiFetch(`/api/posts/${encodeURIComponent(postId)}/view`, { method: "POST" })
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        if (data && typeof data.views === "number") {
+          setPosts((current) => current.map((item) => item.id === postId ? { ...item, views: data.views } : item));
+        }
+      })
+      .catch(() => {});
   };
 
   const trendingTopics = posts.flatMap((post) => post.hashtags || [])
@@ -1043,13 +1069,33 @@ function App() {
                             : activeTab === "profile" ? <ProfileView user={user} posts={posts} reels={reels} savedPosts={savedPosts} onEditProfile={() => setProfileEditorOpen(true)} onOpenPost={openPost} />
                                 : <section className="feed">
           <div className="feed-heading"><div><p className="eyebrow">{activeTab === "reels" ? "VIDEO JOURNAL" : activeTab === "search" ? "FIND YOUR PEOPLE" : "YOUR COMMUNITY"}</p><h1>{activeTab === "explore" ? "Explore ideas" : activeTab === "reels" ? "Reels" : activeTab === "search" ? "Search Yuwa" : activeTab === "saved" ? "Saved posts" : "Your daily dose"}</h1></div><button className="primary-button" onClick={startCreate}><span>＋</span> Create post</button></div>
+          {activeTab === "home" && (
+            <div className="feed-mode-tabs" role="tablist" aria-label="Feed filter">
+              {[
+                { id: "forYou", label: "For You" },
+                { id: "following", label: "Following" },
+                { id: "trending", label: "Trending" }
+              ].map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={feedMode === mode.id}
+                  className={feedMode === mode.id ? "feed-mode-tab active" : "feed-mode-tab"}
+                  onClick={() => setFeedMode(mode.id)}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="story-row"><button className={`story add-story ${ownStory ? "has-story" : ""}`} onClick={() => ownStory ? viewStory(ownStory) : setComposerOpen(true)}>{ownStory ? <span className={`story-ring ${ownStory.closeFriends ? "close-friends" : ""}`}>{ownStory.mediaType === "text" ? <span className="avatar">{ownStory.avatar}</span> : <img src={ownStory.image} alt="Your story" />}</span> : <span>＋</span>}<small>Your story</small></button>{stories.filter((story) => story.ownerId !== String(user.id)).map((story) => <button className="story story-with-image" key={story.id} onClick={() => viewStory(story)}><span className={`story-ring ${story.closeFriends ? "close-friends" : ""}`}>{story.mediaType === "text" ? <span className="avatar">{story.avatar}</span> : <img src={story.image} alt="" />}</span><small>{story.handle}</small></button>)}</div>
           {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")}>×</button></div>}
           <div className="post-list">{visiblePosts.map((post) => <TiltCard className="post-tilt-card" key={post.id}>
             <article className="post-card" id={`post-${post.id}`}>
             <div className="post-header"><span className="avatar">{post.avatar}</span><div><strong><button type="button" className="post-author-link" onClick={() => openProfileByUsername(post.handle)}>{post.author}</button></strong><span>@{post.handle} · {post.time}</span></div>{post.userId === String(user.id) && <button className="more-button" aria-label="Delete post" onClick={() => deletePost(post)}>⌫</button>}</div>
             <p className="post-caption"><RichText text={post.caption} onHashtag={openHashtagFeed} onMention={openProfileByUsername} /></p><div className="post-media"><MediaCarousel mediaItems={post.media} image={post.image} mediaType={post.mediaType} caption={post.caption} onDoubleClick={(event) => { event.preventDefault(); handleDoubleTapLike(post); }} /><Heart3D trigger={heartBurst.postId === post.id ? heartBurst.trigger : 0} /></div>
-            <div className="post-actions"><button className={post.liked ? "liked" : ""} onClick={() => toggleLike(post)}>♡ <span>{post.likes}</span></button><button onClick={() => setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] }))}>◌ <span>{post.comments}</span></button><button onClick={() => sharePost(post)}>↗ <span>Share</span></button><button className={savedPosts.some((saved) => saved.id === post.id) ? "saved" : ""} onClick={() => toggleSaved(post)} aria-label="Save post">▱</button></div>
+            <div className="post-actions"><button className={post.liked ? "liked" : ""} onClick={() => toggleLike(post)}>♡ {!post.hideLikeCount && <span>{post.likes}</span>}</button><button onClick={() => { setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] })); if (!openComments[post.id]) trackPostView(post.id); }}>◌ <span>{post.comments}</span></button><button onClick={() => sharePost(post)}>↗ <span>{post.shares > 0 ? post.shares : "Share"}</span></button><span className="post-views-pill" title="Post views">👁 {post.views || 0}</span><button className={savedPosts.some((saved) => saved.id === post.id) ? "saved" : ""} onClick={() => toggleSaved(post)} aria-label="Save post">▱</button></div>
             {openComments[post.id] && <section className="comments-section">
               <CommentThread
                 comments={commentsByPost[post.id] || []}

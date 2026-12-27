@@ -4281,3 +4281,52 @@ textarea:focus-visible {
         font-size: 14px;
     }
 }
+
+/* Feed Mode Tabs & Post View Count */
+.feed-mode-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 2px 0 14px;
+    padding: 4px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 255, 0.22);
+    background: rgba(15, 20, 38, 0.08);
+}
+
+.feed-mode-tab {
+    min-height: 34px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.72;
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.18s ease, opacity 0.18s ease, color 0.18s ease;
+}
+
+.feed-mode-tab:hover {
+    opacity: 1;
+}
+
+.feed-mode-tab.active {
+    opacity: 1;
+    color: #ffffff;
+    background: linear-gradient(135deg, #7c3aed, #ec4899);
+    box-shadow: 0 6px 18px rgba(124, 58, 237, 0.28);
+}
+
+.post-views-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    margin-right: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    opacity: 0.72;
+}

@@ -81,6 +81,16 @@ const postSchema = new mongoose.Schema(
       default: true
     },
 
+    views: {
+      type: Number,
+      default: 0
+    },
+
+    shares: {
+      type: Number,
+      default: 0
+    },
+
     likes: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -118,6 +128,7 @@ const postSchema = new mongoose.Schema(
   }
 );
 
+postSchema.index({ createdAt: -1 });
 postSchema.index({ hashtags: 1, createdAt: -1 });
 postSchema.index({ taggedUsers: 1, createdAt: -1 });
 

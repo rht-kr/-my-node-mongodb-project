@@ -10,7 +10,7 @@ function mapConversation(conversation, currentUserId) {
     return {
         id: conversation._id,
         conversationId: conversation._id,
-        name: (isGroup && conversation.group?.name) || other?.name || other?.username || "Yuwa member",
+        name: (isGroup && (conversation.group?.groupName || conversation.group?.name)) || other?.name || other?.username || "Yuwa member",
         handle: other?.username || "member",
         avatar: (other?.name || other?.username || "YM").slice(0, 2).toUpperCase(),
         preview: conversation.lastMessage?.message || "Start a conversation",

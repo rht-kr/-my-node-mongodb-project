@@ -75,23 +75,49 @@ router.get('/conversations/:conversationId/messages', async (req, res) => {
 
 router.post('/messages', async (req, res) => {
     try {
-        const { conversationId, message, messageType = 'text', mediaUrl = '', replyTo = null } = req.body;
-        if (!conversationId || (!message?.trim() && !mediaUrl)) {
+        const { conversationId, message, messageType = 'text', mediaUrl = '', replyTo = null } = req.body || {};
+        const trimmedMessage = String(message || '').trim();
+        const trimmedMediaUrl = String(mediaUrl || '').trim();
+        if (!conversationId || (!trimmedMessage && !trimmedMediaUrl)) {
             return res.status(400).json({ message: 'Conversation and message content are required' });
+        }
+        if (!['text', 'image', 'video', 'document', 'voice', 'location'].includes(messageType)) {
+            return res.status(400).json({ message: 'Message type is invalid' });
+        }
+        const ownedMedia = trimmedMediaUrl ? getOwnedMediaAsset(trimmedMediaUrl, currentUserId(req)) : null;
+        if (messageType === 'image' && ownedMedia && ownedMedia.resourceType !== 'image') {
+            return res.status(400).json({ message: 'Image message must use an image upload' });
+        }
+        if (messageType === 'video' && ownedMedia && ownedMedia.resourceType !== 'video') {
+            return res.status(400).json({ message: 'Video message must use a video upload' });
+        }
+        if (replyTo && !mongoose.isValidObjectId(replyTo)) {
+            return res.status(400).json({ message: 'Reply message ID is invalid' });
         }
         const conversation = await findAccessibleConversation(conversationId, currentUserId(req));
         if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
         const created = await Message.create({
-            conversation: conversationId,
+            conversation: conversation._id,
             sender: currentUserId(req),
-            message: message?.trim() || '',
+            message: trimmedMessage,
             messageType,
-            mediaUrl,
-            replyTo
+            mediaUrl: trimmedMediaUrl,
+            mediaPublicId: ownedMedia?.publicId || '',
+            replyTo: replyTo || null,
+            delivered: true
         });
         conversation.lastMessage = created._id;
         await conversation.save();
         await created.populate('sender', 'name username profilePicture');
+
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`conversation:${conversation._id}`).emit('message:new', created);
+            conversation.participants
+                .filter((participant) => String(participant) !== String(currentUserId(req)))
+                .forEach((participant) => io.to(`user:${participant}`).emit('message:notification', created));
+            io.to(`user:${currentUserId(req)}`).emit('message:delivered', { messageId: created._id });
+        }
         res.status(201).json(created);
     } catch (error) {
         res.status(500).json({ message: 'Failed to send message' });

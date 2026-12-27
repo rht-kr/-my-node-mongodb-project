@@ -45,8 +45,10 @@ stricter per-action limits.
 
 | Method | Path | Access | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/api/posts` | Protected | List visible posts; optional `page` and `limit` return `{ posts, page, limit, hasMore }` |
+| `GET` | `/api/posts` | Protected | List visible posts; supports `feed=forYou|following|trending`, `page`, and `limit` |
 | `POST` | `/api/posts` | Protected | Create a post with one to ten uploaded HTTPS media URLs |
+| `POST` | `/api/posts/:id/view` | Protected | Increment view count for a visible post |
+| `POST` | `/api/posts/:id/share` | Protected | Increment share count when sharing is enabled |
 | `PATCH` | `/api/posts/:id` | Protected | Edit an owned post and its interaction settings |
 | `DELETE` | `/api/posts/:id` | Protected | Delete an owned post |
 | `POST` | `/api/posts/:id/like` | Protected | Toggle a post like |

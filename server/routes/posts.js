@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const Post = require("../models/Post");
+const User = require("../models/User");
 const authMiddleware = require("../middleware/authMiddleware");
 const { canViewUserContent, visibleUserIds } = require("../utils/profileAccess");
 const { deleteMedia, getOwnedMediaAsset, isSafeMediaUrl } = require("../utils/mediaStorage");
@@ -181,13 +182,43 @@ router.delete('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// Get All Posts
+// Get All Posts (supports ?feed=forYou|following|trending, ?page=, ?limit=)
 router.get("/", authMiddleware, async (req, res) => {
   try {
     const paginationRequested = req.query.page !== undefined || req.query.limit !== undefined;
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 10));
-    let query = Post.find({ user: { $in: await visibleUserIds(req.user.userId) } })
+    const feed = ["following", "trending"].includes(req.query.feed) ? req.query.feed : "forYou";
+    let allowedUserIds = await visibleUserIds(req.user.userId);
+
+    if (feed === "following") {
+      const me = await User.findById(req.user.userId).select("following");
+      const followingSet = new Set([String(req.user.userId), ...(me?.following || []).map(String)]);
+      allowedUserIds = allowedUserIds.filter((id) => followingSet.has(String(id)));
+    }
+
+    if (feed === "trending") {
+      const allPosts = await Post.find({ user: { $in: allowedUserIds } })
+        .populate("user", "name username profilePicture")
+        .populate("comments.user", "name username profilePicture")
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(200);
+      const ranked = allPosts.sort((a, b) => {
+        const ageA = Math.max(1, (Date.now() - new Date(a.createdAt).getTime()) / 3600000);
+        const ageB = Math.max(1, (Date.now() - new Date(b.createdAt).getTime()) / 3600000);
+        const scoreA = ((a.likes?.length || 0) * 4 + (a.comments?.length || 0) * 5 + (a.shares || 0) * 6 + (a.views || 0) * 0.25) / Math.pow(ageA + 2, 0.6);
+        const scoreB = ((b.likes?.length || 0) * 4 + (b.comments?.length || 0) * 5 + (b.shares || 0) * 6 + (b.views || 0) * 0.25) / Math.pow(ageB + 2, 0.6);
+        return scoreB - scoreA;
+      });
+      if (paginationRequested) {
+        const start = (page - 1) * limit;
+        const slice = ranked.slice(start, start + limit);
+        return res.json({ posts: slice, page, limit, hasMore: start + limit < ranked.length, feed });
+      }
+      return res.json(ranked);
+    }
+
+    let query = Post.find({ user: { $in: allowedUserIds } })
       .populate("user", "name username profilePicture")
       .populate("comments.user", "name username profilePicture")
       .sort({ createdAt: -1, _id: -1 });
@@ -195,7 +226,7 @@ router.get("/", authMiddleware, async (req, res) => {
     const results = await query;
     if (paginationRequested) {
       const hasMore = results.length > limit;
-      return res.json({ posts: results.slice(0, limit), page, limit, hasMore });
+      return res.json({ posts: results.slice(0, limit), page, limit, hasMore, feed });
     }
 
     return res.json(results);
@@ -204,6 +235,51 @@ router.get("/", authMiddleware, async (req, res) => {
       message: "Failed to get posts",
       error: error.message
     });
+  }
+});
+
+// Increment post view count
+router.post("/:id/view", authMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+    const existing = await Post.findById(req.params.id).select("user views");
+    if (!existing || !(await canViewUserContent(existing.user, req.user.userId))) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+    const updated = await Post.findByIdAndUpdate(
+      existing._id,
+      { $inc: { views: 1 } },
+      { new: true, select: "views" }
+    );
+    return res.json({ views: updated?.views || 0 });
+  } catch (error) {
+    return res.status(500).json({ message: "Failed to record post view" });
+  }
+});
+
+// Increment post share count
+router.post("/:id/share", authMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+    const existing = await Post.findById(req.params.id).select("user allowSharing shares");
+    if (!existing || !(await canViewUserContent(existing.user, req.user.userId))) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+    if (existing.allowSharing === false) {
+      return res.status(403).json({ message: "Sharing is disabled for this post" });
+    }
+    const updated = await Post.findByIdAndUpdate(
+      existing._id,
+      { $inc: { shares: 1 } },
+      { new: true, select: "shares" }
+    );
+    return res.json({ shares: updated?.shares || 0 });
+  } catch (error) {
+    return res.status(500).json({ message: "Failed to record share" });
   }
 });
 
