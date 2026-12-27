@@ -127,6 +127,12 @@ const userSchema = new mongoose.Schema(
       default: false
     },
 
+    role: {
+      type: String,
+      enum: ['user', 'admin'],
+      default: 'user'
+    },
+
     profileLocation: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Location',
@@ -162,6 +168,16 @@ const userSchema = new mongoose.Schema(
     blockedUsers: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User'
+    }],
+
+    restrictedUsers: [{
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User'
+    }],
+
+    recentSearches: [{
+      query: { type: String, trim: true, maxlength: 80 },
+      createdAt: { type: Date, default: Date.now }
     }]
   },
   {

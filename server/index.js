@@ -20,6 +20,7 @@ const mediaRoutes = require('./routes/media');
 const searchRoutes = require('./routes/search');
 const settingsRoutes = require('./routes/settings');
 const savedRoutes = require('./routes/saved');
+const adminRoutes = require('./routes/admin');
 const Notification = require('./models/Notification');
 const User = require('./models/User');
 const Report = require('./models/Report');
@@ -68,6 +69,7 @@ app.use('/api/media', mediaRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/saved', savedRoutes);
+app.use('/api/admin', adminRoutes);
 
 app.get('/api/notifications', require('./middleware/authMiddleware'), async (req, res) => {
     try {

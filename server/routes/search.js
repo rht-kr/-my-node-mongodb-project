@@ -11,6 +11,96 @@ const { normalizeHashtag } = require('../utils/contentTags');
 const router = express.Router();
 router.use(authMiddleware);
 
+router.get('/recent', async (req, res) => {
+    try {
+        const user = await User.findById(req.user.userId).select('recentSearches').lean();
+        if (!user) return res.status(404).json({ message: 'User not found' });
+        const recent = [...(user.recentSearches || [])]
+            .sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt))
+            .slice(0, 12);
+        return res.json({ recent });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to load recent searches' });
+    }
+});
+
+router.post('/recent', async (req, res) => {
+    try {
+        const query = String(req.body?.query || '').trim().slice(0, 80);
+        if (query.length < 2) {
+            return res.status(400).json({ message: 'Search query must be at least 2 characters' });
+        }
+        const user = await User.findById(req.user.userId).select('recentSearches');
+        if (!user) return res.status(404).json({ message: 'User not found' });
+        const lower = query.toLowerCase();
+        const filtered = (user.recentSearches || []).filter((item) => String(item.query || '').toLowerCase() !== lower);
+        user.recentSearches = [{ query, createdAt: new Date() }, ...filtered].slice(0, 12);
+        await user.save();
+        return res.status(201).json({ recent: user.recentSearches });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to save recent search' });
+    }
+});
+
+router.delete('/recent', async (req, res) => {
+    try {
+        const query = String(req.query.q || '').trim().toLowerCase();
+        const user = await User.findById(req.user.userId).select('recentSearches');
+        if (!user) return res.status(404).json({ message: 'User not found' });
+        if (query) {
+            user.recentSearches = (user.recentSearches || []).filter((item) => String(item.query || '').toLowerCase() !== query);
+        } else {
+            user.recentSearches = [];
+        }
+        await user.save();
+        return res.json({ recent: user.recentSearches });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to update recent searches' });
+    }
+});
+
+router.get('/trending', async (req, res) => {
+    try {
+        const current = await User.findById(req.user.userId).select('blockedUsers').lean();
+        if (!current) return res.status(404).json({ message: 'User not found' });
+        const publicUsers = await User.find({
+            isPrivate: { $ne: true },
+            _id: { $nin: current.blockedUsers || [] },
+            blockedUsers: { $ne: current._id }
+        }).select('_id').limit(1000).lean();
+        const userIds = publicUsers.map((candidate) => candidate._id);
+        const [postTags, reelTags] = await Promise.all([
+            Post.aggregate([
+                { $match: { user: { $in: userIds }, hashtags: { $exists: true, $ne: [] } } },
+                { $unwind: '$hashtags' },
+                { $group: { _id: { $toLower: '$hashtags' }, count: { $sum: 1 } } },
+                { $sort: { count: -1 } },
+                { $limit: 15 }
+            ]),
+            Reel.aggregate([
+                { $match: { user: { $in: userIds }, hashtags: { $exists: true, $ne: [] } } },
+                { $unwind: '$hashtags' },
+                { $group: { _id: { $toLower: '$hashtags' }, count: { $sum: 1 } } },
+                { $sort: { count: -1 } },
+                { $limit: 15 }
+            ])
+        ]);
+        const counts = new Map();
+        [...postTags, ...reelTags].forEach((entry) => {
+            const cleanTag = normalizeHashtag(entry._id);
+            if (!cleanTag) return;
+            counts.set(cleanTag, (counts.get(cleanTag) || 0) + entry.count);
+        });
+        const hashtags = [...counts.entries()]
+            .sort((first, second) => second[1] - first[1])
+            .slice(0, 10)
+            .map(([tag, count]) => ({ tag, count }));
+        return res.json({ hashtags });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to load trending hashtags' });
+    }
+});
+
 router.get('/explore', async (req, res) => {
     try {
         const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);

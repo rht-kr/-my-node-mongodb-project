@@ -74,6 +74,8 @@ stricter per-action limits.
 | `POST` | `/api/users/:userId/follow/accept` | Protected | Accept a follow request |
 | `POST` | `/api/users/:userId/follow/decline` | Protected | Decline a follow request |
 | `POST` | `/api/users/:userId/block` | Protected | Toggle blocking a user |
+| `GET` | `/api/users/restricted` | Protected | List restricted accounts |
+| `POST` | `/api/users/:userId/restrict` | Protected | Toggle restricting a user |
 | `DELETE` | `/api/users/account` | Protected | Delete the current account and associated data |
 
 ## Stories, reels, and media
@@ -123,6 +125,10 @@ stricter per-action limits.
 | Method | Path | Access | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/api/search?q=...` | Protected | Search visible users, posts, reels, and locations |
+| `GET` | `/api/search/recent` | Protected | List the user's recent search queries |
+| `POST` | `/api/search/recent` | Protected | Save a recent search query |
+| `DELETE` | `/api/search/recent?q=...` | Protected | Remove one recent search query or clear all |
+| `GET` | `/api/search/trending` | Protected | List top trending hashtags across public posts and reels |
 | `GET` | `/api/search/explore?page=1&limit=18` | Protected | Get paginated trending media from new public accounts and user suggestions |
 | `GET` | `/api/search/hashtags/:tag` | Protected | Get public posts and reels matching a hashtag |
 | `GET` | `/api/locations/search?q=...` | Protected | Search locations |
@@ -137,6 +143,11 @@ stricter per-action limits.
 | `GET` | `/api/settings/activity` | Protected | Get activity/settings sections |
 | `GET` | `/api/settings/account-center` | Protected | Get account-center details |
 | `PATCH` | `/api/settings/privacy` | Protected | Set account privacy (`isPrivate` boolean) |
+| `GET` | `/api/admin/stats` | Admin | Get platform totals (users, posts, reels, reports, verified) |
+| `GET` | `/api/admin/reports?status=...` | Admin | List moderation reports filtered by status |
+| `PATCH` | `/api/admin/reports/:id` | Admin | Update report status (`open`, `reviewed`, `resolved`, `dismissed`, `closed`) |
+| `DELETE` | `/api/admin/posts/:id` | Admin | Delete a reported post and resolve its open reports |
+| `PATCH` | `/api/admin/users/:id/verify` | Admin | Toggle a user's verified badge |
 
 Account action requests are rate limited by action group. Repeated attempts for
 one action do not consume the limit for unrelated actions.

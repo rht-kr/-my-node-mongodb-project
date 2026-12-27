@@ -54,6 +54,7 @@ function publicProfile(user) {
         website: user.website,
         isPrivate: user.isPrivate,
         isVerified: user.isVerified,
+        role: user.role || 'user',
         followersCount: user.followers?.length || 0,
         followingCount: user.following?.length || 0
     };
@@ -107,7 +108,7 @@ router.get('/username/:username', async (req, res) => {
         const [target, current] = await Promise.all([
             User.findOne({ username: String(req.params.username || '').toLowerCase() })
                 .select('name username profilePicture coverImage bio website isPrivate isVerified followers following blockedUsers'),
-            User.findById(req.user.userId).select('following blockedUsers')
+            User.findById(req.user.userId).select('following blockedUsers restrictedUsers')
         ]);
         if (!target || !current) return res.status(404).json({ message: 'User not found' });
         const blocked = current.blockedUsers.some((id) => String(id) === String(target._id))
@@ -144,6 +145,7 @@ router.get('/username/:username', async (req, res) => {
             },
             canView,
             isFollowing: current.following.some((id) => String(id) === String(target._id)),
+            isRestricted: (current.restrictedUsers || []).some((id) => String(id) === String(target._id)),
             followPending: follow?.status === 'pending',
             posts,
             reels,
@@ -458,6 +460,44 @@ router.post('/:userId/follow', async (req, res) => {
         return res.json({ following: true, pending: false, followers: target.followers.length });
     } catch (error) {
         res.status(500).json({ message: 'Failed to update follow status' });
+    }
+});
+
+router.get('/restricted', async (req, res) => {
+    try {
+        const current = await User.findById(req.user.userId)
+            .select('restrictedUsers')
+            .populate('restrictedUsers', 'name username profilePicture');
+        if (!current) return res.status(404).json({ message: 'User not found' });
+        return res.json({ users: current.restrictedUsers || [] });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to load restricted accounts' });
+    }
+});
+
+router.post('/:userId/restrict', async (req, res) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.userId)) {
+            return res.status(400).json({ message: 'Invalid user ID' });
+        }
+        if (String(req.user.userId) === String(req.params.userId)) {
+            return res.status(400).json({ message: 'You cannot restrict yourself' });
+        }
+        const [current, targetExists] = await Promise.all([
+            User.findById(req.user.userId).select('restrictedUsers'),
+            User.exists({ _id: req.params.userId })
+        ]);
+        if (!current || !targetExists) return res.status(404).json({ message: 'User not found' });
+        const alreadyRestricted = (current.restrictedUsers || []).some((id) => String(id) === String(req.params.userId));
+        if (alreadyRestricted) {
+            current.restrictedUsers.pull(req.params.userId);
+        } else {
+            current.restrictedUsers.addToSet(req.params.userId);
+        }
+        await current.save();
+        return res.json({ restricted: !alreadyRestricted, userId: String(req.params.userId) });
+    } catch (error) {
+        return res.status(500).json({ message: 'Failed to update restrict status' });
     }
 });
 

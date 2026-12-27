@@ -52,6 +52,7 @@ function publicUser(user) {
     website: user.website,
     isPrivate: user.isPrivate,
     isVerified: user.isVerified,
+    role: user.role || 'user',
     followersCount: user.followers?.length || 0,
     followingCount: user.following?.length || 0
   };

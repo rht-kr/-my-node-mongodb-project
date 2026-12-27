@@ -4644,3 +4644,138 @@ textarea:focus-visible {
     font-size: 0.78rem;
     opacity: 0.7;
 }
+
+/* Phase 4: Search Chips, Profile Actions & Admin Moderation */
+.search-meta-panel {
+    display: grid;
+    gap: 14px;
+    margin: -8px 0 18px;
+}
+
+.search-chip-group {
+    display: grid;
+    gap: 8px;
+}
+
+.search-chip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    font-weight: 700;
+    opacity: 0.78;
+}
+
+.search-clear-btn {
+    border: 0;
+    background: transparent;
+    color: #ec4899;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.search-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.search-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(15, 23, 42, 0.08);
+    color: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.search-chip button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+}
+
+.search-chip-x {
+    opacity: 0.65;
+}
+
+.search-chip.trending {
+    border-color: rgba(124, 58, 237, 0.35);
+    background: linear-gradient(135deg, rgba(124, 58, 237, 0.14), rgba(236, 72, 153, 0.14));
+}
+
+.search-chip.trending small {
+    opacity: 0.7;
+    font-weight: 500;
+}
+
+.profile-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.admin-verify-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 18px 0 12px;
+}
+
+.admin-verify-form input {
+    flex: 1;
+    min-width: 220px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    font: inherit;
+}
+
+.admin-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 16px;
+}
+
+.admin-report-list {
+    display: grid;
+    gap: 12px;
+}
+
+.admin-report-card {
+    padding: 16px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: rgba(15, 23, 42, 0.04);
+    display: grid;
+    gap: 6px;
+}
+
+.admin-report-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+
+.admin-report-card p {
+    margin: 0;
+    font-size: 0.88rem;
+}
+
+.admin-report-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}

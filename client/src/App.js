@@ -15,7 +15,7 @@ import CommentThread from "./components/CommentThread";
 import StoryHighlights from "./components/StoryHighlights";
 import NotificationDrawer from "./components/NotificationDrawer";
 import SkeletonCard from "./components/SkeletonCard";
-import { AccountCenterView, DashboardView, ExploreView, HashtagFeedView, LocationView, PublicProfileView, ReelsView, SavedPlacesView, SettingsView } from "./components/FeatureViews";
+import { AccountCenterView, AdminView, DashboardView, ExploreView, HashtagFeedView, LocationView, PublicProfileView, ReelsView, SavedPlacesView, SettingsView } from "./components/FeatureViews";
 import "./App.css";
 
 const Scene3D = lazy(() => import("./components/Scene3D"));
@@ -1049,6 +1049,7 @@ function App() {
             <button className="nav-item" onClick={startCreate}><span>＋</span> Create</button>
             <button className={activeTab === "profile" ? "nav-item active" : "nav-item"} onClick={() => setActiveTab("profile")}><span>◉</span> Profile</button>
             <button className={activeTab === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setActiveTab("dashboard")}><span>▥</span> Dashboard</button>
+            {user?.role === "admin" && <button className={activeTab === "admin" ? "nav-item active" : "nav-item"} onClick={() => setActiveTab("admin")}><span>🛡</span> Admin</button>}
           </nav>
           <nav className="mobile-bottom-nav" aria-label="Primary navigation">
             <button className={activeTab === "home" ? "active" : ""} onClick={() => navigateMobile("home")} aria-current={activeTab === "home" ? "page" : undefined}><span aria-hidden="true">⌂</span>Home</button>
@@ -1065,6 +1066,7 @@ function App() {
             <button onClick={() => navigateMobile("saved")}><span aria-hidden="true">▱</span> Saved posts</button>
             <button onClick={() => { setMobileMoreOpen(false); openNotifications(); }}><span aria-hidden="true">♡</span> Notifications</button>
             <button onClick={() => navigateMobile("dashboard")}><span aria-hidden="true">▥</span> Dashboard</button>
+            {user?.role === "admin" && <button onClick={() => navigateMobile("admin")}><span aria-hidden="true">🛡</span> Admin</button>}
             <button onClick={() => navigateMobile("settings")}><span aria-hidden="true">⚙</span> Settings</button>
             <button onClick={() => { setMobileMoreOpen(false); toggleDarkMode(); }}><span aria-hidden="true">{darkMode ? "☀" : "◐"}</span>{darkMode ? "Light mode" : "Dark mode"}</button>
             <button onClick={() => { setMobileMoreOpen(false); logout(); }}><span aria-hidden="true">↪</span> Log out</button>
@@ -1075,6 +1077,7 @@ function App() {
         {activeTab === "messages" ? <ChatWorkspace user={user} />
           : activeTab === "ai" ? <AIChat />
             : activeTab === "dashboard" ? <DashboardView />
+              : activeTab === "admin" ? <AdminView />
               : activeTab === "saved-places" ? <SavedPlacesView onOpenLocation={(id) => { setLocationId(id); setActiveTab("location"); }} />
               : activeTab === "settings" ? <SettingsView user={user} onAccountCenter={() => setActiveTab("account-center")} onEditProfile={() => setProfileEditorOpen(true)} onNavigate={setActiveTab} onOpenNotifications={openNotifications} />
                 : activeTab === "account-center" ? <AccountCenterView onEditProfile={() => setProfileEditorOpen(true)} />

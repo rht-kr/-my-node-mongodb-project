@@ -30,6 +30,8 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
     const [isPrivate, setIsPrivate] = useState(Boolean(user?.isPrivate));
     const [privacyMessage, setPrivacyMessage] = useState("");
     const [privacySaving, setPrivacySaving] = useState(false);
+    const [restrictedUsers, setRestrictedUsers] = useState([]);
+    const [restrictedBusy, setRestrictedBusy] = useState("");
     useEffect(() => {
         apiFetch("/api/users/follow-requests")
             .then(async (response) => {
@@ -38,6 +40,16 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
                 setFollowRequests(data.requests || []);
             })
             .catch((error) => setPrivacyMessage(error.message));
+    }, []);
+    useEffect(() => {
+        let active = true;
+        apiFetch("/api/users/restricted")
+            .then(async (response) => {
+                const data = await response.json();
+                if (response.ok && active) setRestrictedUsers(data.users || []);
+            })
+            .catch(() => undefined);
+        return () => { active = false; };
     }, []);
     useEffect(() => {
         let active = true;
@@ -101,7 +113,22 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
             setCloseFriendsSaving("");
         }
     };
-    const groups = { Account: ["Profile details", "Account center"], "Your YUWA activity": ["Saved posts", "Saved places", "Your activity", "Notifications"], Privacy: ["Account privacy", "Close Friends", "Follow requests"] };
+    const unrestrictUser = async (targetUser) => {
+        setRestrictedBusy(String(targetUser._id));
+        try {
+            const response = await apiFetch(`/api/users/${targetUser._id}/restrict`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update restrict status.");
+            if (!data.restricted) {
+                setRestrictedUsers((current) => current.filter((item) => String(item._id) !== String(targetUser._id)));
+            }
+        } catch (error) {
+            setPrivacyMessage(error.message || "Unable to update restrict status.");
+        } finally {
+            setRestrictedBusy("");
+        }
+    };
+    const groups = { Account: ["Profile details", "Account center"], "Your YUWA activity": ["Saved posts", "Saved places", "Your activity", "Notifications"], Privacy: ["Account privacy", "Close Friends", "Restricted accounts", "Follow requests"] };
     const openSetting = (item) => {
         if (item === "Account center") return onAccountCenter?.();
         if (item === "Profile details") return onEditProfile?.();
@@ -109,7 +136,7 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
         if (item === "Saved places") return onNavigate?.("saved-places");
         if (item === "Your activity") return onNavigate?.("dashboard");
         if (item === "Notifications") return onOpenNotifications?.();
-        const targets = { "Account privacy": "settings-privacy", "Close Friends": "settings-close-friends", "Follow requests": "settings-follow-requests" };
+        const targets = { "Account privacy": "settings-privacy", "Close Friends": "settings-close-friends", "Restricted accounts": "settings-restricted", "Follow requests": "settings-follow-requests" };
         document.getElementById(targets[item])?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
     return <PageFrame eyebrow="SETTINGS & ACTIVITY" title="Make Yuwa yours">
@@ -130,6 +157,17 @@ export function SettingsView({ user, onAccountCenter, onEditProfile, onNavigate,
                         <button type="button" className={friend.isCloseFriend ? "close-friend-toggle selected" : "close-friend-toggle"} disabled={closeFriendsSaving === friend._id} aria-pressed={friend.isCloseFriend} onClick={() => toggleCloseFriend(friend)}>{closeFriendsSaving === friend._id ? "Saving..." : friend.isCloseFriend ? "Close friend ✓" : "Add"}</button>
                     </div>)}</div>
                     : <p className="empty-state">Follow or accept a follower to add people to your list.</p>}
+        </section>
+        <section className="close-friends-manager" id="settings-restricted">
+            <div className="section-title"><div><p className="eyebrow">PRIVACY</p><h2>Restricted accounts</h2></div><span>{restrictedUsers.length}</span></div>
+            <p className="settings-description">Keep unwanted interactions quietly separated without blocking the account.</p>
+            {restrictedUsers.length
+                ? <div className="close-friend-list">{restrictedUsers.map((person) => <div className="close-friend-row" key={person._id}>
+                    {person.profilePicture ? <img className="avatar" src={person.profilePicture} alt="" /> : <span className="avatar">{(person.name || person.username || "YU").slice(0, 2).toUpperCase()}</span>}
+                    <div><strong>{person.name || person.username}</strong><small>@{person.username}</small></div>
+                    <button type="button" className="outline-button" disabled={restrictedBusy === String(person._id)} onClick={() => unrestrictUser(person)}>{restrictedBusy === String(person._id) ? "Updating..." : "Unrestrict"}</button>
+                </div>)}</div>
+                : <p className="empty-state">No restricted accounts yet.</p>}
         </section>
         <section className="follow-requests" id="settings-follow-requests"><div className="section-title"><h2>Follow requests</h2><span>{followRequests.length}</span></div>{followRequests.length ? followRequests.map((request) => <div className="follow-request" key={request._id}><div><strong>{request.follower?.name || request.follower?.username}</strong><small>@{request.follower?.username}</small></div><button className="outline-button" onClick={() => respondToFollowRequest(request, "decline")}>Decline</button><button className="primary-button" onClick={() => respondToFollowRequest(request, "accept")}>Accept</button></div>) : <p className="empty-state">No pending follow requests.</p>}</section>
     </PageFrame>;
@@ -275,12 +313,49 @@ export function ExploreView({ onOpenLocation, onFollow, onOpenProfile, onOpenHas
     const [discoveryHasMore, setDiscoveryHasMore] = useState(true);
     const [searchError, setSearchError] = useState("");
     const [discoveryError, setDiscoveryError] = useState("");
+    const [recentSearches, setRecentSearches] = useState([]);
+    const [trendingTags, setTrendingTags] = useState([]);
     const discoverySentinelRef = useRef(null);
     const discoveryPageRef = useRef(0);
     const discoveryHasMoreRef = useRef(true);
     const discoveryLoadingRef = useRef(false);
     const discoveryRequestVersionRef = useRef(0);
     useEffect(() => setQuery(initialQuery), [initialQuery]);
+    useEffect(() => {
+        let active = true;
+        apiFetch("/api/search/recent").then((res) => res.ok ? res.json() : null).then((data) => {
+            if (active && data?.recent) setRecentSearches(data.recent);
+        }).catch(() => undefined);
+        apiFetch("/api/search/trending").then((res) => res.ok ? res.json() : null).then((data) => {
+            if (active && data?.hashtags) setTrendingTags(data.hashtags);
+        }).catch(() => undefined);
+        return () => { active = false; };
+    }, []);
+    const saveRecentSearch = useCallback(async (rawQuery) => {
+        const clean = String(rawQuery || "").trim();
+        if (clean.length < 2) return;
+        try {
+            const response = await apiFetch("/api/search/recent", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query: clean })
+            });
+            const data = await response.json();
+            if (response.ok && Array.isArray(data.recent)) setRecentSearches(data.recent);
+        } catch {
+            // Non-blocking
+        }
+    }, []);
+    const removeRecentSearch = async (term = "") => {
+        try {
+            const suffix = term ? `?q=${encodeURIComponent(term)}` : "";
+            const response = await apiFetch(`/api/search/recent${suffix}`, { method: "DELETE" });
+            const data = await response.json();
+            if (response.ok && Array.isArray(data.recent)) setRecentSearches(data.recent);
+        } catch {
+            // Non-blocking
+        }
+    };
     useEffect(() => {
         let active = true;
         setSearchError("");
@@ -358,7 +433,41 @@ export function ExploreView({ onOpenLocation, onFollow, onOpenProfile, onOpenHas
         <p><RichText text={item.caption || "Yuwa media"} onHashtag={onOpenHashtag} onMention={onOpenProfile} /></p>
     </article>;
     return <PageFrame eyebrow={showDiscover ? "FIND YOUR PEOPLE" : "SEARCH YUWA"} title={showDiscover ? "Explore ideas" : "Search Yuwa"}>
-        <label className="feature-search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users, posts, reels, hashtags, places..." /></label>
+        <form onSubmit={(event) => { event.preventDefault(); void saveRecentSearch(query); }}>
+            <label className="feature-search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users, posts, reels, hashtags, places..." /></label>
+        </form>
+        {query.trim().length < 2 && (recentSearches.length > 0 || trendingTags.length > 0) && (
+            <div className="search-meta-panel">
+                {recentSearches.length > 0 && (
+                    <div className="search-chip-group">
+                        <div className="search-chip-head">
+                            <span>Recent searches</span>
+                            <button type="button" className="search-clear-btn" onClick={() => void removeRecentSearch()}>Clear all</button>
+                        </div>
+                        <div className="search-chip-row">
+                            {recentSearches.map((item) => (
+                                <span className="search-chip" key={item.query}>
+                                    <button type="button" onClick={() => setQuery(item.query)}>{item.query}</button>
+                                    <button type="button" className="search-chip-x" aria-label={`Remove ${item.query}`} onClick={() => void removeRecentSearch(item.query)}>×</button>
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                )}
+                {trendingTags.length > 0 && (
+                    <div className="search-chip-group">
+                        <div className="search-chip-head"><span>Trending hashtags</span></div>
+                        <div className="search-chip-row">
+                            {trendingTags.map((item) => (
+                                <button type="button" className="search-chip trending" key={item.tag} onClick={() => onOpenHashtag ? onOpenHashtag(item.tag) : setQuery(`#${item.tag}`)}>
+                                    #{item.tag} <small>{item.count}</small>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+            </div>
+        )}
         {query.trim().length >= 2
             ? <div className="search-results">
                 {searchError && <p className="notice" role="alert">{searchError}</p>}
@@ -463,6 +572,17 @@ export function PublicProfileView({ username, onOpenProfile, onOpenHashtag, onOp
             setError(followError.message || "Unable to update follow status.");
         }
     };
+    const toggleRestrict = async () => {
+        if (!profile?.user) return;
+        try {
+            const response = await apiFetch(`/api/users/${profile.user.id}/restrict`, { method: "POST" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update restrict status.");
+            setProfile((current) => ({ ...current, isRestricted: Boolean(data.restricted) }));
+        } catch (restrictError) {
+            setError(restrictError.message || "Unable to update restrict status.");
+        }
+    };
     const target = profile?.user;
     const posts = profile?.posts || [];
     const reels = profile?.reels || [];
@@ -481,7 +601,10 @@ export function PublicProfileView({ username, onOpenProfile, onOpenHashtag, onOp
                 <div><p className="eyebrow">YUWA MEMBER</p><h1>{target.name}{target.isVerified && <span className="verified-badge" aria-label="Verified account">✓</span>}</h1><p>@{target.username}</p>{target.bio && <p className="profile-bio">{target.bio}</p>}
                     <div className="profile-page-stats"><b>{posts.length}<span>Posts</span></b><b>{target.followersCount}<span>Followers</span></b><b>{target.followingCount}<span>Following</span></b></div>
                 </div>
-                <button type="button" className="outline-button" onClick={toggleFollow}>{profile.isFollowing ? "Following" : profile.followPending ? "Requested" : "Follow"}</button>
+                <div className="profile-header-actions">
+                    <button type="button" className="outline-button" onClick={toggleFollow}>{profile.isFollowing ? "Following" : profile.followPending ? "Requested" : "Follow"}</button>
+                    <button type="button" className="outline-button" onClick={toggleRestrict}>{profile.isRestricted ? "Restricted" : "Restrict"}</button>
+                </div>
             </div>
             {profile.canView
                 ? <>
@@ -793,5 +916,153 @@ export function SavedPlacesView({ onOpenLocation }) {
     return <PageFrame eyebrow="YOUR COLLECTION" title="Saved places">
         {error && <div><p className="notice" role="alert">{error}</p><button type="button" className="outline-button" onClick={() => setRetryKey((key) => key + 1)}>Retry</button></div>}
         {loading ? <p className="empty-state">Loading saved places...</p> : places.length ? <div className="saved-place-list">{places.map(({ location }) => <article className="saved-place-row" key={location._id}><span className="saved-place-pin">⌖</span><div><strong>{location.name}</strong><small>{[location.city, location.state, location.country].filter(Boolean).join(", ")}</small></div><button type="button" className="outline-button" onClick={() => onOpenLocation?.(location._id)}>Open</button><button type="button" className="outline-button" disabled={removingId === String(location._id)} onClick={() => removePlace(location._id)}>{removingId === String(location._id) ? "Removing..." : "Remove"}</button></article>)}</div> : <p className="empty-state">Places you save will appear here.</p>}
+    </PageFrame>;
+}
+
+export function AdminView() {
+    const [stats, setStats] = useState(null);
+    const [reports, setReports] = useState([]);
+    const [statusFilter, setStatusFilter] = useState("open");
+    const [error, setError] = useState("");
+    const [notice, setNotice] = useState("");
+    const [verifyUsername, setVerifyUsername] = useState("");
+    const [loading, setLoading] = useState(true);
+
+    const loadAdminData = useCallback(async (filter = statusFilter) => {
+        setLoading(true);
+        setError("");
+        try {
+            const [statsRes, reportsRes] = await Promise.all([
+                apiFetch("/api/admin/stats"),
+                apiFetch(`/api/admin/reports?status=${encodeURIComponent(filter)}`)
+            ]);
+            const [statsData, reportsData] = await Promise.all([statsRes.json(), reportsRes.json()]);
+            if (!statsRes.ok) throw new Error(statsData.message || "Admin access required.");
+            if (!reportsRes.ok) throw new Error(reportsData.message || "Unable to load reports.");
+            setStats(statsData);
+            setReports(reportsData.reports || []);
+        } catch (loadError) {
+            setError(loadError.message || "Unable to load moderation dashboard.");
+        } finally {
+            setLoading(false);
+        }
+    }, [statusFilter]);
+
+    useEffect(() => {
+        void loadAdminData(statusFilter);
+    }, [statusFilter, loadAdminData]);
+
+    const updateReportStatus = async (reportId, status) => {
+        setError("");
+        setNotice("");
+        try {
+            const response = await apiFetch(`/api/admin/reports/${reportId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to update report.");
+            setNotice(`Report marked as ${status}.`);
+            void loadAdminData(statusFilter);
+        } catch (updateError) {
+            setError(updateError.message || "Unable to update report.");
+        }
+    };
+
+    const removeReportedPost = async (postId) => {
+        if (!window.confirm("Remove this post and resolve open reports?")) return;
+        setError("");
+        setNotice("");
+        try {
+            const response = await apiFetch(`/api/admin/posts/${postId}`, { method: "DELETE" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to remove post.");
+            setNotice("Post removed and related open reports resolved.");
+            void loadAdminData(statusFilter);
+        } catch (deleteError) {
+            setError(deleteError.message || "Unable to remove post.");
+        }
+    };
+
+    const toggleVerifyByUsername = async (event) => {
+        event.preventDefault();
+        const username = verifyUsername.trim().replace(/^@/, "");
+        if (!username) return;
+        setError("");
+        setNotice("");
+        try {
+            const searchRes = await apiFetch(`/api/users/search?q=${encodeURIComponent(username)}`);
+            const users = await searchRes.json();
+            const match = Array.isArray(users) ? users.find((item) => item.username?.toLowerCase() === username.toLowerCase()) : null;
+            if (!match) throw new Error("User not found.");
+            const response = await apiFetch(`/api/admin/users/${match._id}/verify`, { method: "PATCH" });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to toggle verified badge.");
+            setNotice(`@${data.user.username} is now ${data.user.isVerified ? "verified ✓" : "unverified"}.`);
+            setVerifyUsername("");
+            void loadAdminData(statusFilter);
+        } catch (verifyError) {
+            setError(verifyError.message || "Unable to update verified badge.");
+        }
+    };
+
+    const metricItems = stats ? [
+        ["Users", stats.users],
+        ["Posts", stats.posts],
+        ["Reels", stats.reels],
+        ["Open Reports", stats.openReports],
+        ["Total Reports", stats.totalReports],
+        ["Verified", stats.verifiedUsers]
+    ] : [];
+
+    return <PageFrame eyebrow="CONTENT MODERATION" title="Admin Dashboard">
+        {error && <p className="notice" role="alert">{error}</p>}
+        {notice && <p className="notice" role="status">{notice}</p>}
+        {stats && (
+            <div className="metric-grid">
+                {metricItems.map(([label, value]) => (
+                    <article className="metric-card" key={label}>
+                        <span>{label}</span>
+                        <strong>{value}</strong>
+                        <small>Platform total</small>
+                    </article>
+                ))}
+            </div>
+        )}
+        <form className="admin-verify-form" onSubmit={toggleVerifyByUsername}>
+            <input value={verifyUsername} onChange={(event) => setVerifyUsername(event.target.value)} placeholder="Toggle verified badge by @username" />
+            <button type="submit" className="primary-button">Toggle Verify</button>
+        </form>
+        <div className="admin-filter-row">
+            {["open", "reviewed", "resolved", "dismissed", "all"].map((status) => (
+                <button type="button" key={status} className={statusFilter === status ? "feed-mode-tab active" : "feed-mode-tab"} onClick={() => setStatusFilter(status)}>
+                    {status[0].toUpperCase() + status.slice(1)}
+                </button>
+            ))}
+        </div>
+        {loading ? <p className="empty-state">Loading moderation queue...</p>
+            : reports.length ? (
+                <div className="admin-report-list">
+                    {reports.map((report) => (
+                        <article className="admin-report-card" key={report._id}>
+                            <div className="admin-report-head">
+                                <strong>{report.status.toUpperCase()}</strong>
+                                <small>{new Date(report.createdAt).toLocaleString()}</small>
+                            </div>
+                            <p><b>Reporter:</b> @{report.reporter?.username || "unknown"}</p>
+                            {report.reportedUser && <p><b>Reported user:</b> @{report.reportedUser.username}</p>}
+                            {report.post && <p><b>Reported post:</b> {report.post.caption || "(Media post)"}</p>}
+                            <p><b>Reason:</b> {report.reason}</p>
+                            <div className="admin-report-actions">
+                                <button type="button" className="outline-button" onClick={() => updateReportStatus(report._id, "reviewed")}>Reviewed</button>
+                                <button type="button" className="outline-button" onClick={() => updateReportStatus(report._id, "resolved")}>Resolve</button>
+                                <button type="button" className="outline-button" onClick={() => updateReportStatus(report._id, "dismissed")}>Dismiss</button>
+                                {report.post?._id && <button type="button" className="group-inline-btn danger" onClick={() => removeReportedPost(report.post._id)}>Delete Post</button>}
+                            </div>
+                        </article>
+                    ))}
+                </div>
+            ) : <p className="empty-state">No reports in this queue.</p>}
     </PageFrame>;
 }
