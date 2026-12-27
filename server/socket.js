@@ -67,15 +67,15 @@ function registerSocketHandlers(io) {
                 if (!payload?.conversationId || (!messageText && !mediaUrl)) {
                     return callback?.({ error: 'Conversation and message content are required' });
                 }
-                if (!['text', 'image', 'video'].includes(messageType)) {
+                if (!['text', 'image', 'video', 'document', 'voice', 'location'].includes(messageType)) {
                     return callback?.({ error: 'Message type is invalid' });
                 }
                 const ownedMedia = mediaUrl ? getOwnedMediaAsset(mediaUrl, currentUserId) : null;
                 if (messageType === 'image' && ownedMedia && ownedMedia.resourceType !== 'image') {
                     return callback?.({ error: 'Image message must use an image upload' });
                 }
-                if (messageType === 'video' && ownedMedia && ownedMedia.resourceType !== 'video') {
-                    return callback?.({ error: 'Video message must use a video upload' });
+                if ((messageType === 'video' || messageType === 'voice') && ownedMedia && ownedMedia.resourceType !== 'video') {
+                    return callback?.({ error: `${messageType === 'voice' ? 'Voice' : 'Video'} message must use a valid ${messageType === 'voice' ? 'audio' : 'video'} upload` });
                 }
                 const conversation = await findAccessibleConversation(payload.conversationId, currentUserId);
                 if (!conversation) return callback?.({ error: 'Conversation not found' });

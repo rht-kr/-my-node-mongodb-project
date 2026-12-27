@@ -13,7 +13,14 @@ const messageSchema = new mongoose.Schema(
         delivered: { type: Boolean, default: false },
         replyTo: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
         editedAt: { type: Date, default: null },
-        deletedAt: { type: Date, default: null }
+        deletedAt: { type: Date, default: null },
+        reactions: [
+            {
+                user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+                emoji: { type: String, required: true, trim: true, maxlength: 16 },
+                createdAt: { type: Date, default: Date.now }
+            }
+        ]
     },
     { timestamps: true }
 );

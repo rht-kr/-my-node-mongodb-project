@@ -4,21 +4,26 @@ const rateLimit = require('express-rate-limit');
 const authMiddleware = require('../middleware/authMiddleware');
 const {
     deleteMedia,
-    getMediaResourceType,
+    getMediaCategory,
     isMediaStorageConfigured,
     uploadMedia
 } = require('../utils/mediaStorage');
 
 const router = express.Router();
 const imageSizeLimit = 10 * 1024 * 1024;
+const audioSizeLimit = 10 * 1024 * 1024;
 const videoSizeLimit = 50 * 1024 * 1024;
 const mediaUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: videoSizeLimit, files: 10 },
     fileFilter: (req, file, callback) => {
-        const supportedTypes = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'];
+        const supportedTypes = [
+            'image/jpeg', 'image/png', 'image/webp',
+            'video/mp4', 'video/webm', 'video/quicktime',
+            'audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav'
+        ];
         if (!supportedTypes.includes(file.mimetype)) {
-            const error = new Error('Choose a JPEG, PNG, WebP, MP4, WebM, or QuickTime file');
+            const error = new Error('Choose a valid image, video, or audio file');
             error.statusCode = 415;
             return callback(error);
         }
@@ -52,12 +57,19 @@ function parseMediaUpload(req, res, next) {
 router.post('/', mediaUploadLimiter, parseMediaUpload, async (req, res) => {
     const files = req.files || [];
     if (!files.length) return res.status(400).json({ message: 'Choose at least one media file' });
-    const resources = files.map((file) => ({ file, resourceType: getMediaResourceType(file) }));
-    if (resources.some(({ resourceType }) => !resourceType)) {
-        return res.status(400).json({ message: 'Upload valid JPEG, PNG, WebP, MP4, WebM, or QuickTime files' });
+    const resources = files.map((file) => {
+        const category = getMediaCategory(file);
+        const resourceType = category === 'audio' ? 'video' : category;
+        return { file, category, resourceType };
+    });
+    if (resources.some(({ category }) => !category)) {
+        return res.status(400).json({ message: 'Upload valid image, video, or audio files' });
     }
-    if (resources.some(({ file, resourceType }) => resourceType === 'image' && file.size > imageSizeLimit)) {
+    if (resources.some(({ file, category }) => category === 'image' && file.size > imageSizeLimit)) {
         return res.status(413).json({ message: 'Images must be 10 MB or smaller' });
+    }
+    if (resources.some(({ file, category }) => category === 'audio' && file.size > audioSizeLimit)) {
+        return res.status(413).json({ message: 'Voice notes must be 10 MB or smaller' });
     }
     if (!isMediaStorageConfigured()) {
         return res.status(503).json({ message: 'Media uploads are not configured. Set Cloudinary credentials on the server.' });
@@ -65,20 +77,20 @@ router.post('/', mediaUploadLimiter, parseMediaUpload, async (req, res) => {
 
     const uploaded = [];
     try {
-        for (const { file, resourceType } of resources) {
+        for (const { file, category, resourceType } of resources) {
             const result = await uploadMedia(file.buffer, {
                 folder: `yuwa/media/${req.user.userId}`,
                 resourceType
             });
-            uploaded.push({ url: result.secure_url, mediaType: resourceType, publicId: result.public_id });
+            uploaded.push({ url: result.secure_url, mediaType: resourceType, category, publicId: result.public_id });
         }
         const mediaItems = uploaded.map((item) => ({
             url: item.url,
-            mediaType: item.mediaType === 'video' ? 'video' : 'photo'
+            mediaType: item.category === 'video' ? 'video' : item.category === 'audio' ? 'audio' : 'photo'
         }));
         return res.status(201).json({
             url: mediaItems[0].url,
-            mediaType: uploaded[0].mediaType,
+            mediaType: uploaded[0].category === 'audio' ? 'audio' : uploaded[0].mediaType,
             mediaItems
         });
     } catch (error) {

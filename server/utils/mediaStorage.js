@@ -48,6 +48,32 @@ function getMediaResourceType(file) {
     return isMp4 || isQuickTime || isWebm ? 'video' : null;
 }
 
+function isSupportedAudio(file) {
+    if (!file || !file.buffer || file.size === 0) return false;
+    const bytes = file.buffer;
+    const isWebm = file.mimetype === 'audio/webm'
+        && bytes.length >= 4 && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+    const isOgg = file.mimetype === 'audio/ogg'
+        && bytes.length >= 4 && bytes.toString('ascii', 0, 4) === 'OggS';
+    const isMpeg = file.mimetype === 'audio/mpeg'
+        && bytes.length >= 3
+        && (bytes.toString('ascii', 0, 3) === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0));
+    const isMp4Audio = (file.mimetype === 'audio/mp4' || file.mimetype === 'audio/x-m4a')
+        && bytes.length >= 12 && bytes.toString('ascii', 4, 8) === 'ftyp';
+    const isWav = (file.mimetype === 'audio/wav' || file.mimetype === 'audio/x-wav')
+        && bytes.length >= 12
+        && bytes.toString('ascii', 0, 4) === 'RIFF'
+        && bytes.toString('ascii', 8, 12) === 'WAVE';
+    return isWebm || isOgg || isMpeg || isMp4Audio || isWav;
+}
+
+function getMediaCategory(file) {
+    const resourceType = getMediaResourceType(file);
+    if (resourceType) return resourceType;
+    if (isSupportedAudio(file)) return 'audio';
+    return null;
+}
+
 function isSafeMediaUrl(value) {
     if (typeof value !== 'string' || value.length > 2048 || value.trim() !== value) return false;
     try {
@@ -147,10 +173,12 @@ async function deleteMedia(publicId, resourceType) {
 module.exports = {
     deleteMedia,
     deleteImage,
+    getMediaCategory,
     getOwnedMediaAsset,
     getMediaResourceType,
     isMediaStorageConfigured,
     isSafeMediaUrl,
+    isSupportedAudio,
     isSupportedImage,
     uploadImage,
     uploadMedia

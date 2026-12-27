@@ -2,23 +2,31 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
 import API_URL, { apiFetch } from "../api";
 
+const REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢", "🔥", "👏"];
+
 const formatTime = (date) => new Date(date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 function mapConversation(conversation, currentUserId) {
-    const other = conversation.participants.find((participant) => String(participant._id) !== String(currentUserId)) || conversation.participants[0];
+    const participants = conversation.participants || [];
+    const other = participants.find((participant) => String(participant._id) !== String(currentUserId)) || participants[0];
     const isGroup = conversation.type === "group";
+    const groupName = isGroup ? (conversation.group?.groupName || conversation.group?.name || "Group chat") : "";
+    const displayName = groupName || other?.name || other?.username || "Yuwa member";
     return {
         id: conversation._id,
         conversationId: conversation._id,
-        name: (isGroup && (conversation.group?.groupName || conversation.group?.name)) || other?.name || other?.username || "Yuwa member",
-        handle: other?.username || "member",
-        avatar: (other?.name || other?.username || "YM").slice(0, 2).toUpperCase(),
-        preview: conversation.lastMessage?.message || "Start a conversation",
+        name: displayName,
+        handle: isGroup ? `${participants.length} members` : (other?.username || "member"),
+        avatar: displayName.slice(0, 2).toUpperCase(),
+        preview: conversation.lastMessage?.message || (conversation.lastMessage?.messageType === "voice" ? "Voice note" : "Start a conversation"),
         time: conversation.lastMessage?.createdAt ? formatTime(conversation.lastMessage.createdAt) : "New",
-        online: other?.status === "online",
+        online: !isGroup && other?.status === "online",
         unread: 0,
         participantId: other?._id,
-        type: conversation.type || "direct"
+        participants,
+        type: conversation.type || "direct",
+        description: conversation.group?.description || "",
+        groupAdmins: (conversation.group?.admins || []).map(String)
     };
 }
 
@@ -26,6 +34,7 @@ function mapMessage(message, currentUserId) {
     return {
         id: message._id,
         sender: String(message.sender?._id || message.sender) === String(currentUserId) ? "me" : "them",
+        senderName: message.sender?.name || message.sender?.username || "",
         text: message.deletedAt ? "Message deleted" : message.message,
         mediaUrl: message.deletedAt ? "" : message.mediaUrl || "",
         messageType: message.messageType || "text",
@@ -33,8 +42,23 @@ function mapMessage(message, currentUserId) {
         delivered: message.delivered,
         seen: message.seen,
         edited: Boolean(message.editedAt),
+        deleted: Boolean(message.deletedAt),
+        reactions: Array.isArray(message.reactions) ? message.reactions : [],
         messageId: message._id
     };
+}
+
+function summarizeReactions(reactions, currentUserId) {
+    const counts = new Map();
+    (reactions || []).forEach((item) => {
+        const emoji = item?.emoji;
+        if (!emoji) return;
+        const entry = counts.get(emoji) || { emoji, count: 0, reactedByMe: false };
+        entry.count += 1;
+        if (String(item.user?._id || item.user) === String(currentUserId)) entry.reactedByMe = true;
+        counts.set(emoji, entry);
+    });
+    return [...counts.values()];
 }
 
 function ChatWorkspace({ user }) {
@@ -51,7 +75,18 @@ function ChatWorkspace({ user }) {
     const [chatQuery, setChatQuery] = useState("");
     const [chatFilter, setChatFilter] = useState("all");
     const [uploading, setUploading] = useState(false);
+    const [recording, setRecording] = useState(false);
+    const [reactionPickerId, setReactionPickerId] = useState(null);
+    const [groupModalOpen, setGroupModalOpen] = useState(false);
+    const [groupName, setGroupName] = useState("");
+    const [groupDesc, setGroupDesc] = useState("");
+    const [groupMemberQuery, setGroupMemberQuery] = useState("");
+    const [groupMemberResults, setGroupMemberResults] = useState([]);
+    const [groupSelectedMembers, setGroupSelectedMembers] = useState([]);
+    const [groupBusy, setGroupBusy] = useState(false);
     const attachmentRef = useRef(null);
+    const mediaRecorderRef = useRef(null);
+    const voiceChunksRef = useRef([]);
     const socketRef = useRef(null);
     const typingTimerRef = useRef(null);
     const streamRef = useRef(null);
@@ -59,6 +94,7 @@ function ChatWorkspace({ user }) {
     const selectedIdRef = useRef(selectedId);
     const selectedChat = useMemo(() => chats.find((chat) => chat.id === selectedId) || null, [chats, selectedId]);
     const selectedMessages = messages[selectedId] || [];
+    const isGroupAdmin = selectedChat?.type === "group" && selectedChat.groupAdmins.includes(String(user.id));
     const visibleChats = chats.filter((chat) => {
         const matchesQuery = `${chat.name} ${chat.handle} ${chat.preview}`.toLowerCase().includes(chatQuery.trim().toLowerCase());
         const matchesFilter = chatFilter === "all"
@@ -115,20 +151,36 @@ function ChatWorkspace({ user }) {
             const conversationId = String(message.conversation);
             const chatId = chatsRef.current.find((chat) => chat.conversationId === conversationId)?.id || conversationId;
             const mapped = mapMessage(message, user.id);
-            setMessages((current) => ({ ...current, [chatId]: [...(current[chatId] || []), mapped] }));
-            setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, preview: mapped.text, time: mapped.time, unread: chat.id === selectedIdRef.current ? 0 : chat.unread + 1 } : chat));
+            setMessages((current) => {
+                const existing = current[chatId] || [];
+                if (existing.some((item) => item.id === mapped.id)) return current;
+                return { ...current, [chatId]: [...existing, mapped] };
+            });
+            const previewText = mapped.text || (mapped.messageType === "voice" ? "Voice note" : "Attachment");
+            setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, preview: previewText, time: mapped.time, unread: chat.id === selectedIdRef.current ? 0 : chat.unread + 1 } : chat));
             if (chatId !== selectedIdRef.current && mapped.sender === "them") setNotifications((count) => count + 1);
+        });
+        socket.on("message:reaction", ({ messageId, reactions }) => {
+            updateMessage(messageId, { reactions: Array.isArray(reactions) ? reactions : [] });
         });
         socket.on("message:notification", (message) => {
             const conversationId = String(message.conversation);
             const chatId = chatsRef.current.find((chat) => chat.conversationId === conversationId)?.id;
             if (chatId && chatId !== selectedIdRef.current) {
                 setNotifications((count) => count + 1);
-                setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, unread: chat.unread + 1, preview: message.message, time: formatTime(message.createdAt) } : chat));
+                setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, unread: chat.unread + 1, preview: message.message || (message.messageType === "voice" ? "Voice note" : "Attachment"), time: formatTime(message.createdAt) } : chat));
             }
         });
         socket.on("message:delivered", ({ messageId }) => updateMessage(messageId, { delivered: true }));
         socket.on("message:seen", ({ messageId }) => updateMessage(messageId, { seen: true, delivered: true }));
+        socket.on("conversation:new", (conversation) => {
+            const mapped = mapConversation(conversation, user.id);
+            setChats((current) => [mapped, ...current.filter((item) => item.id !== mapped.id)]);
+        });
+        socket.on("conversation:updated", (conversation) => {
+            const mapped = mapConversation(conversation, user.id);
+            setChats((current) => current.map((item) => item.id === mapped.id ? { ...mapped, unread: item.unread } : item));
+        });
         socket.on("conversation:unavailable", ({ conversationId }) => {
             const id = String(conversationId);
             setChats((current) => current.filter((chat) => chat.conversationId !== id));
@@ -147,6 +199,9 @@ function ChatWorkspace({ user }) {
         return () => {
             socket.disconnect();
             socketRef.current = null;
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+                mediaRecorderRef.current.stop();
+            }
         };
     }, [user.id]);
 
@@ -177,6 +232,8 @@ function ChatWorkspace({ user }) {
         setNotifications(0);
         setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, unread: 0 } : chat));
         setTyping(false);
+        setReactionPickerId(null);
+        setDetailsOpen(false);
         setChatError("");
     };
 
@@ -210,6 +267,109 @@ function ChatWorkspace({ user }) {
         }
     };
 
+    const searchGroupMembers = async (value) => {
+        setGroupMemberQuery(value);
+        const query = value.trim().replace(/^@/, "");
+        if (query.length < 2) {
+            setGroupMemberResults([]);
+            return;
+        }
+        try {
+            const response = await apiFetch(`/api/users/search?q=${encodeURIComponent(query)}`);
+            const users = await response.json();
+            if (response.ok && Array.isArray(users)) {
+                setGroupMemberResults(users.filter((candidate) => (
+                    String(candidate._id) !== String(user.id)
+                    && !groupSelectedMembers.some((item) => String(item._id) === String(candidate._id))
+                )));
+            }
+        } catch {
+            setGroupMemberResults([]);
+        }
+    };
+
+    const createGroupChat = async (event) => {
+        event.preventDefault();
+        if (!groupName.trim() || !groupSelectedMembers.length) {
+            setChatError("Enter a group name and select at least one member.");
+            return;
+        }
+        setGroupBusy(true);
+        setChatError("");
+        try {
+            const response = await apiFetch("/api/messages/conversations/group", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    groupName: groupName.trim(),
+                    description: groupDesc.trim(),
+                    participantIds: groupSelectedMembers.map((member) => member._id)
+                })
+            });
+            const conversation = await response.json();
+            if (!response.ok) throw new Error(conversation.message || "Unable to create group.");
+            const mapped = mapConversation(conversation, user.id);
+            setChats((current) => [mapped, ...current.filter((item) => item.id !== mapped.id)]);
+            setGroupModalOpen(false);
+            setGroupName("");
+            setGroupDesc("");
+            setGroupMemberQuery("");
+            setGroupMemberResults([]);
+            setGroupSelectedMembers([]);
+            selectChat(mapped.id);
+        } catch (error) {
+            setChatError(error.message || "Unable to create group.");
+        } finally {
+            setGroupBusy(false);
+        }
+    };
+
+    const addGroupMember = async () => {
+        if (!selectedChat?.conversationId) return;
+        const username = window.prompt("Enter username to add to this group")?.trim().replace(/^@/, "");
+        if (!username) return;
+        try {
+            const searchResponse = await apiFetch(`/api/users/search?q=${encodeURIComponent(username)}`);
+            const users = await searchResponse.json();
+            const match = Array.isArray(users) ? users.find((item) => item.username?.toLowerCase() === username.toLowerCase()) : null;
+            if (!match) throw new Error("No matching user found.");
+            const response = await apiFetch(`/api/messages/conversations/${selectedChat.conversationId}/members`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ memberId: match._id })
+            });
+            const updated = await response.json();
+            if (!response.ok) throw new Error(updated.message || "Unable to add member.");
+            const mapped = mapConversation(updated, user.id);
+            setChats((current) => current.map((item) => item.id === mapped.id ? mapped : item));
+        } catch (error) {
+            setChatError(error.message || "Unable to add member.");
+        }
+    };
+
+    const removeGroupMember = async (memberId) => {
+        if (!selectedChat?.conversationId) return;
+        const isSelf = String(memberId) === String(user.id);
+        if (!window.confirm(isSelf ? "Leave this group?" : "Remove this member from the group?")) return;
+        try {
+            const response = await apiFetch(`/api/messages/conversations/${selectedChat.conversationId}/members/${memberId}`, {
+                method: "DELETE"
+            });
+            const updated = await response.json();
+            if (!response.ok) throw new Error(updated.message || "Unable to update group members.");
+            if (isSelf) {
+                setChats((current) => current.filter((item) => item.id !== selectedChat.id));
+                setSelectedId(null);
+                setDetailsOpen(false);
+            } else {
+                const mapped = mapConversation(updated, user.id);
+                setChats((current) => current.map((item) => item.id === mapped.id ? mapped : item));
+            }
+        } catch (error) {
+            setChatError(error.message || "Unable to update group members.");
+        }
+    };
+
     const handleDraftChange = (event) => {
         const value = event.target.value;
         setDraft(value);
@@ -236,22 +396,10 @@ function ChatWorkspace({ user }) {
         socketRef.current?.emit("typing:stop", selectedChat.conversationId);
     };
 
-    const sendAttachment = async (event) => {
-        const file = event.target.files?.[0];
-        event.target.value = "";
+    const uploadAndSendMedia = async (file, messageType, labelText) => {
         if (!file || !selectedChat?.conversationId) return;
         if (!socketRef.current?.connected) {
-            setChatError("You are offline. Reconnect before sending an attachment.");
-            return;
-        }
-        const isImage = file.type.startsWith("image/");
-        const isVideo = file.type.startsWith("video/");
-        if (!isImage && !isVideo) {
-            setChatError("Choose an image or video to send.");
-            return;
-        }
-        if (file.size > (isImage ? 10 : 50) * 1024 * 1024) {
-            setChatError(isImage ? "Images must be 10 MB or smaller." : "Videos must be 50 MB or smaller.");
+            setChatError("You are offline. Reconnect before sending media.");
             return;
         }
         setUploading(true);
@@ -261,20 +409,100 @@ function ChatWorkspace({ user }) {
             body.append("media", file);
             const response = await apiFetch("/api/media", { method: "POST", body });
             const data = await response.json();
-            if (!response.ok) throw new Error(data.message || "Unable to upload attachment.");
+            if (!response.ok) throw new Error(data.message || "Unable to upload media.");
             socketRef.current.timeout(10000).emit("message:send", {
                 conversationId: selectedChat.conversationId,
-                message: file.name,
+                message: labelText,
                 mediaUrl: data.url,
-                messageType: isImage ? "image" : "video"
+                messageType
             }, (timeoutError, result) => {
-                if (timeoutError) setChatError("Attachment send timed out. Please retry.");
+                if (timeoutError) setChatError("Media send timed out. Please retry.");
                 else if (result?.error) setChatError(result.error);
             });
         } catch (error) {
-            setChatError(error.message || "Unable to send attachment.");
+            setChatError(error.message || "Unable to send media.");
         } finally {
             setUploading(false);
+        }
+    };
+
+    const sendAttachment = async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file || !selectedChat?.conversationId) return;
+        const isImage = file.type.startsWith("image/");
+        const isVideo = file.type.startsWith("video/");
+        const isAudio = file.type.startsWith("audio/");
+        if (!isImage && !isVideo && !isAudio) {
+            setChatError("Choose an image, video, or audio file to send.");
+            return;
+        }
+        const limitMb = isVideo ? 50 : 10;
+        if (file.size > limitMb * 1024 * 1024) {
+            setChatError(`Files must be ${limitMb} MB or smaller.`);
+            return;
+        }
+        await uploadAndSendMedia(file, isImage ? "image" : isVideo ? "video" : "voice", file.name);
+    };
+
+    const toggleVoiceRecording = async () => {
+        if (!selectedChat?.conversationId) return;
+        if (recording && mediaRecorderRef.current) {
+            mediaRecorderRef.current.stop();
+            setRecording(false);
+            return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === "undefined") {
+            setChatError("Voice recording is not supported in this browser. Attach an audio file instead.");
+            return;
+        }
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const preferredMime = window.MediaRecorder.isTypeSupported("audio/webm")
+                ? "audio/webm"
+                : window.MediaRecorder.isTypeSupported("audio/ogg")
+                    ? "audio/ogg"
+                    : "";
+            const recorder = preferredMime
+                ? new window.MediaRecorder(stream, { mimeType: preferredMime })
+                : new window.MediaRecorder(stream);
+            voiceChunksRef.current = [];
+            recorder.ondataavailable = (event) => {
+                if (event.data && event.data.size > 0) voiceChunksRef.current.push(event.data);
+            };
+            recorder.onstop = async () => {
+                stream.getTracks().forEach((track) => track.stop());
+                const mimeType = recorder.mimeType || preferredMime || "audio/webm";
+                const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
+                const blob = new Blob(voiceChunksRef.current, { type: mimeType });
+                voiceChunksRef.current = [];
+                if (!blob.size) return;
+                const file = new File([blob], `voice-note-${Date.now()}.${ext}`, { type: mimeType.split(";")[0] });
+                await uploadAndSendMedia(file, "voice", "Voice note");
+            };
+            mediaRecorderRef.current = recorder;
+            recorder.start();
+            setRecording(true);
+            setChatError("");
+        } catch {
+            setChatError("Microphone access denied or unavailable.");
+        }
+    };
+
+    const reactToMessage = async (message, emoji) => {
+        if (!message?.messageId) return;
+        setReactionPickerId(null);
+        try {
+            const response = await apiFetch(`/api/messages/messages/${message.messageId}/react`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ emoji })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to react to message.");
+            updateMessage(message.messageId, { reactions: data.reactions || [] });
+        } catch (error) {
+            setChatError(error.message || "Unable to react to message.");
         }
     };
 
@@ -289,7 +517,7 @@ function ChatWorkspace({ user }) {
         }).then(async (response) => {
             const data = await response.json();
             if (!response.ok) throw new Error(data.message || "Unable to delete this message.");
-            updateMessage(message.messageId, { text: "Message deleted", mediaUrl: "", deleted: true });
+            updateMessage(message.messageId, { text: "Message deleted", mediaUrl: "", deleted: true, reactions: [] });
             if (data.mediaCleanupWarning) setChatError("Message deleted, but its uploaded media could not be removed.");
         }).catch((error) => setChatError(error.message || "Unable to delete this message."));
     };
@@ -297,7 +525,13 @@ function ChatWorkspace({ user }) {
     return (
         <section className={`chat-workspace ${mobileChatOpen ? "mobile-chat-open" : ""}`}>
             <aside className="chat-list-panel">
-                <div className="chat-list-heading"><div><p className="eyebrow">YOUR INBOX</p><h1>Messages {notifications > 0 && <sup className="notification-badge">{notifications}</sup>}</h1></div><button type="button" className="new-chat-button" aria-label="New message" onClick={startNewChat}>＋</button></div>
+                <div className="chat-list-heading">
+                    <div><p className="eyebrow">YOUR INBOX</p><h1>Messages {notifications > 0 && <sup className="notification-badge">{notifications}</sup>}</h1></div>
+                    <div className="chat-heading-actions">
+                        <button type="button" className="new-chat-button" title="New group chat" aria-label="New group chat" onClick={() => setGroupModalOpen(true)}>👥</button>
+                        <button type="button" className="new-chat-button" title="New direct message" aria-label="New message" onClick={startNewChat}>＋</button>
+                    </div>
+                </div>
                 <label className="chat-search"><span>⌕</span><input value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Search conversations" /></label>
                 <div className="chat-filters"><button type="button" className={chatFilter === "all" ? "active" : ""} onClick={() => setChatFilter("all")}>All</button><button type="button" className={chatFilter === "unread" ? "active" : ""} onClick={() => setChatFilter("unread")}>Unread</button><button type="button" className={chatFilter === "groups" ? "active" : ""} onClick={() => setChatFilter("groups")}>Groups</button></div>
                 <div className="chat-list">{visibleChats.length ? visibleChats.map((chat) => <button className={`chat-preview ${selectedId === chat.id ? "active" : ""}`} key={chat.id} onClick={() => selectChat(chat.id)}><span className="avatar">{chat.avatar}{chat.online && <i className="online-dot" />}</span><span className="chat-preview-copy"><strong>{chat.name}</strong><small>{chat.preview}</small></span><span className="chat-preview-meta"><small>{chat.time}</small>{chat.unread > 0 && <b>{chat.unread}</b>}</span></button>) : <p className="empty-state">{chats.length ? "No conversations match this filter." : "No conversations yet."}</p>}</div>
@@ -307,11 +541,127 @@ function ChatWorkspace({ user }) {
                 {chatError && <p className="chat-error" role="alert">{chatError}</p>}
                 {selectedChat ? <>
                     <header className="chat-header"><button type="button" className="chat-back" onClick={() => setMobileChatOpen(false)} aria-label="Back to conversations">‹</button><span className="avatar">{selectedChat.avatar}</span><div><strong>{selectedChat.name}</strong><small>{selectedChat.online ? "Active now" : selectedChat.handle} · {connectionState === "online" ? "connected" : "offline"}</small></div><div className="chat-header-actions"><button type="button" aria-label="Voice calling unavailable" disabled title="Voice calls are not available yet">♧</button><button type="button" aria-label="Video calling unavailable" disabled title="Video calls are not available yet">◉</button><button type="button" aria-label="Conversation details" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>•••</button></div></header>
-                    {detailsOpen && <section className="conversation-details"><strong>{selectedChat.name}</strong><span>@{selectedChat.handle}</span><small>{selectedChat.type === "group" ? "Group conversation" : "Direct conversation"}</small><small>{selectedChat.online ? "Active now" : "Currently offline"}</small></section>}
-                    <div className="message-stream" ref={streamRef}>{selectedMessages.length ? selectedMessages.map((message) => <div className={`message-row ${message.sender === "me" ? "mine" : "theirs"}`} key={message.id} onMouseEnter={() => markSeen(message)}><div className="message-bubble">{message.mediaUrl && (message.messageType === "image" ? <img className="message-media" src={message.mediaUrl} alt={message.text || "Image attachment"} /> : message.messageType === "video" ? <video className="message-media" src={message.mediaUrl} controls playsInline /> : null)}{message.text && <span>{message.text}</span>}{message.edited && <em> edited</em>}<small>{message.time}{message.sender === "me" && <span className="seen-mark"> {message.seen ? "✓✓ read" : message.delivered ? "✓✓ delivered" : "✓ sent"}</span>}</small>{message.sender === "me" && message.messageId && <button className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message">⌫</button>}</div></div>) : <p className="empty-state">No messages yet. Send the first one.</p>}{typing && <div className="typing-indicator"><span /><span /><span /> typing</div>}</div>
-                    <form className="message-composer" onSubmit={sendMessage}><input ref={attachmentRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" hidden onChange={sendAttachment} /><button type="button" aria-label="Attach image or video" disabled={uploading} onClick={() => attachmentRef.current?.click()}>{uploading ? "…" : "＋"}</button><input value={draft} onChange={handleDraftChange} placeholder={`Message ${selectedChat.name.split(" ")[0]}...`} /><button type="button" aria-label="Add emoji" onClick={() => setDraft((value) => `${value} 😊`)}>☺</button><button className="send-button" type="submit" aria-label="Send message">↗</button></form>
+                    {detailsOpen && <section className="conversation-details">
+                        <strong>{selectedChat.name}</strong>
+                        <span>{selectedChat.type === "group" ? selectedChat.handle : `@${selectedChat.handle}`}</span>
+                        {selectedChat.description && <small>{selectedChat.description}</small>}
+                        <small>{selectedChat.type === "group" ? "Group conversation" : "Direct conversation"}</small>
+                        {selectedChat.type === "group" && <div className="group-members-panel">
+                            <div className="group-members-head">
+                                <small>Members</small>
+                                {isGroupAdmin && <button type="button" className="group-inline-btn" onClick={addGroupMember}>＋ Add</button>}
+                            </div>
+                            {(selectedChat.participants || []).map((member) => {
+                                const memberId = String(member._id || member);
+                                const isMemberAdmin = selectedChat.groupAdmins.includes(memberId);
+                                return <div className="group-member-row" key={memberId}>
+                                    <span>@{member.username || member.name || "member"}{isMemberAdmin ? " (Admin)" : ""}</span>
+                                    {(isGroupAdmin || memberId === String(user.id)) && (
+                                        <button type="button" className="group-inline-btn danger" onClick={() => removeGroupMember(memberId)}>
+                                            {memberId === String(user.id) ? "Leave" : "Remove"}
+                                        </button>
+                                    )}
+                                </div>;
+                            })}
+                        </div>}
+                    </section>}
+                    <div className="message-stream" ref={streamRef}>{selectedMessages.length ? selectedMessages.map((message) => {
+                        const reactionSummary = summarizeReactions(message.reactions, user.id);
+                        return <div className={`message-row ${message.sender === "me" ? "mine" : "theirs"}`} key={message.id} onMouseEnter={() => markSeen(message)}>
+                            <div className="message-bubble">
+                                {selectedChat.type === "group" && message.sender === "them" && message.senderName && <small className="message-sender-label">{message.senderName}</small>}
+                                {message.mediaUrl && (
+                                    message.messageType === "image"
+                                        ? <img className="message-media" src={message.mediaUrl} alt={message.text || "Image attachment"} />
+                                        : message.messageType === "video"
+                                            ? <video className="message-media" src={message.mediaUrl} controls playsInline />
+                                            : message.messageType === "voice"
+                                                ? <audio className="message-audio" src={message.mediaUrl} controls preload="metadata" />
+                                                : null
+                                )}
+                                {message.text && <span>{message.text}</span>}
+                                {message.edited && <em> edited</em>}
+                                <small>{message.time}{message.sender === "me" && <span className="seen-mark"> {message.seen ? "✓✓ read" : message.delivered ? "✓✓ delivered" : "✓ sent"}</span>}</small>
+                                {!message.deleted && message.messageId && (
+                                    <div className="message-hover-actions">
+                                        <button type="button" className="message-react-toggle" onClick={() => setReactionPickerId((current) => current === message.messageId ? null : message.messageId)} aria-label="React to message">☺</button>
+                                        {message.sender === "me" && <button type="button" className="message-delete" onClick={() => deleteMessage(message)} aria-label="Delete message">⌫</button>}
+                                    </div>
+                                )}
+                                {reactionPickerId === message.messageId && (
+                                    <div className="message-reaction-picker">
+                                        {REACTION_EMOJIS.map((emoji) => (
+                                            <button type="button" key={emoji} onClick={() => reactToMessage(message, emoji)}>{emoji}</button>
+                                        ))}
+                                    </div>
+                                )}
+                                {reactionSummary.length > 0 && (
+                                    <div className="message-reactions">
+                                        {reactionSummary.map((item) => (
+                                            <button type="button" key={item.emoji} className={`reaction-pill ${item.reactedByMe ? "active" : ""}`} onClick={() => reactToMessage(message, item.emoji)}>
+                                                {item.emoji} {item.count}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>;
+                    }) : <p className="empty-state">No messages yet. Send the first one.</p>}{typing && <div className="typing-indicator"><span /><span /><span /> typing</div>}</div>
+                    <form className="message-composer" onSubmit={sendMessage}>
+                        <input ref={attachmentRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/webm,audio/ogg,audio/mpeg,audio/mp4,audio/wav" hidden onChange={sendAttachment} />
+                        <button type="button" aria-label="Attach image, video, or audio" disabled={uploading} onClick={() => attachmentRef.current?.click()}>{uploading ? "…" : "＋"}</button>
+                        <button type="button" className={recording ? "voice-recording" : ""} aria-label={recording ? "Stop voice recording" : "Record voice note"} title={recording ? "Stop and send voice note" : "Record voice note"} disabled={uploading} onClick={toggleVoiceRecording}>{recording ? "⏹" : "🎙"}</button>
+                        <input value={draft} onChange={handleDraftChange} placeholder={recording ? "Recording voice note…" : `Message ${selectedChat.name.split(" ")[0]}...`} />
+                        <button type="button" aria-label="Add emoji" onClick={() => setDraft((value) => `${value} 😊`)}>☺</button>
+                        <button className="send-button" type="submit" aria-label="Send message">↗</button>
+                    </form>
                 </> : <div className="empty-state">Select a conversation to view messages.</div>}
             </section>
+
+            {groupModalOpen && (
+                <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Create group chat" onClick={() => setGroupModalOpen(false)}>
+                    <form className="composer group-modal" onSubmit={createGroupChat} onClick={(event) => event.stopPropagation()}>
+                        <div className="modal-heading">
+                            <h2>New Group Chat</h2>
+                            <button type="button" className="close-button" onClick={() => setGroupModalOpen(false)}>×</button>
+                        </div>
+                        <label>Group name
+                            <input value={groupName} onChange={(event) => setGroupName(event.target.value)} maxLength={80} placeholder="Weekend Creators" required />
+                        </label>
+                        <label>Description (optional)
+                            <input value={groupDesc} onChange={(event) => setGroupDesc(event.target.value)} maxLength={300} placeholder="What is this group about?" />
+                        </label>
+                        <label>Add members
+                            <input value={groupMemberQuery} onChange={(event) => searchGroupMembers(event.target.value)} placeholder="Search by username or name" />
+                        </label>
+                        {groupSelectedMembers.length > 0 && (
+                            <div className="group-selected-chips">
+                                {groupSelectedMembers.map((member) => (
+                                    <button type="button" key={member._id} onClick={() => setGroupSelectedMembers((current) => current.filter((item) => item._id !== member._id))}>
+                                        @{member.username} ×
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        {groupMemberResults.length > 0 && (
+                            <div className="group-search-results">
+                                {groupMemberResults.map((candidate) => (
+                                    <button type="button" key={candidate._id} onClick={() => {
+                                        setGroupSelectedMembers((current) => [...current, candidate]);
+                                        setGroupMemberResults((current) => current.filter((item) => item._id !== candidate._id));
+                                        setGroupMemberQuery("");
+                                    }}>
+                                        <strong>{candidate.name}</strong> <span>@{candidate.username}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        <button type="submit" className="primary-button" disabled={groupBusy}>
+                            {groupBusy ? "Creating…" : "Create Group"}
+                        </button>
+                    </form>
+                </div>
+            )}
         </section>
     );
 }

@@ -80,7 +80,7 @@ stricter per-action limits.
 
 | Method | Path | Access | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/media` | Protected | Upload one to ten image/video files using repeated `media` form fields |
+| `POST` | `/api/media` | Protected | Upload one to ten image/video/audio files using repeated `media` form fields |
 | `GET` | `/api/stories` | Protected | List visible, unexpired stories |
 | `POST` | `/api/stories` | Protected | Create a 24-hour story; optional `closeFriends: true` limits its audience |
 | `POST` | `/api/stories/:id/view` | Protected | Record a story view |
@@ -109,8 +109,12 @@ stricter per-action limits.
 | --- | --- | --- | --- |
 | `GET` | `/api/messages/conversations` | Protected | List conversations |
 | `POST` | `/api/messages/conversations/direct` | Protected | Find or create a direct conversation (`participantId`) |
+| `POST` | `/api/messages/conversations/group` | Protected | Create a group conversation (`groupName`, `description`, `participantIds`) |
+| `POST` | `/api/messages/conversations/:conversationId/members` | Protected | Add a member to a group conversation (admin only) |
+| `DELETE` | `/api/messages/conversations/:conversationId/members/:memberId` | Protected | Remove a member (admin) or leave a group conversation |
 | `GET` | `/api/messages/conversations/:conversationId/messages` | Protected | List conversation messages |
-| `POST` | `/api/messages/messages` | Protected | Send a message |
+| `POST` | `/api/messages/messages` | Protected | Send a message (`text`, `image`, `video`, `voice`, `document`, `location`) |
+| `POST` | `/api/messages/messages/:messageId/react` | Protected | Toggle an emoji reaction on an accessible message |
 | `PATCH` | `/api/messages/messages/:messageId` | Protected | Edit an owned message |
 | `DELETE` | `/api/messages/messages/:messageId` | Protected | Delete an owned message |
 
